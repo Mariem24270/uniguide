@@ -1,0 +1,224 @@
+@import 'tailwindcss';
+
+/* ------------------------------------------------------------------
+   Identité visuelle UniGuide
+   Vert profond · crème · blanc cassé · jaune soleil
+------------------------------------------------------------------- */
+@theme static {
+  --color-forest-950: #06130d;
+  --color-forest-900: #0a1d15;
+  --color-forest-800: #0f2a1e;
+  --color-forest-700: #163a2a;
+  --color-forest-600: #1f4d38;
+  --color-forest-500: #2d6a4c;
+  --color-cream: #f3ead3;
+  --color-paper: #fbf8f1;
+  --color-sun: #f2db7d;
+  --color-sun-600: #d9bd55;
+  --color-mint: #a9d8b8;
+  --color-coral: #f2a08f;
+  --color-danger: #a8402c;
+
+  --font-display: 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Manrope', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+
+  --animate-marquee: marquee 40s linear infinite;
+  --animate-marquee-reverse: marquee 48s linear infinite reverse;
+  --animate-spin-slow: spin 22s linear infinite;
+
+  @keyframes marquee {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(-50%);
+    }
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+  body {
+    @apply bg-forest-900 font-sans text-cream antialiased;
+    overflow-x: clip;
+  }
+
+  /* Grain papier très léger sur toute la page */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    pointer-events: none;
+    opacity: 0.06;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  ::selection {
+    background: var(--color-sun);
+    color: var(--color-forest-900);
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-sun);
+    outline-offset: 3px;
+  }
+}
+
+/* Titres d'affiche : Bricolage Grotesque légèrement condensée */
+@utility font-poster {
+  font-family: var(--font-display);
+  font-stretch: 88%;
+  font-variation-settings: 'opsz' 96;
+}
+
+/* Texte en contour (chiffres géants, filigranes) */
+@utility text-outline {
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 2px currentColor;
+}
+
+/* Ombre « autocollant » des illustrations */
+@utility sticker {
+  filter: drop-shadow(5px 7px 0 rgb(4 14 10 / 0.35));
+}
+
+/* Titre en relief 3D : empilement d'ombres qui forme l'épaisseur des lettres */
+@utility text-3d {
+  text-shadow:
+    0.008em 0.012em 0 #cbd8c8,
+    0.016em 0.024em 0 #b8c9b5,
+    0.024em 0.036em 0 #a3b7a1,
+    0.032em 0.048em 0 #8ea58d,
+    0.04em 0.06em 0 #799279,
+    0.048em 0.072em 0 #637e65,
+    0.056em 0.084em 0 #4e6a52,
+    0.064em 0.096em 0 #3b5640,
+    0.09em 0.14em 0.12em rgb(0 0 0 / 0.5);
+}
+
+@utility text-3d-sun {
+  text-shadow:
+    0.008em 0.012em 0 #e5cc6c,
+    0.016em 0.024em 0 #d9bf5f,
+    0.024em 0.036em 0 #cbb052,
+    0.032em 0.048em 0 #bca046,
+    0.04em 0.06em 0 #aa8f3b,
+    0.048em 0.072em 0 #967d31,
+    0.056em 0.084em 0 #806a28,
+    0.064em 0.096em 0 #6b5820,
+    0.09em 0.14em 0.12em rgb(0 0 0 / 0.5);
+}
+
+/* ------------------------------------------------------------------
+   Système de design des espaces connectés (classe .app sur la coquille)
+   - typographie Geist (interface) + Geist Mono (chiffres) ;
+   - fond « papier » chaud, surfaces blanches, filets fins ;
+   - vert profond pour l'action, jaune doux réservé aux accents.
+------------------------------------------------------------------- */
+@theme static {
+  --color-canvas: #f5f4ef;
+  --color-line: #e6e4dc;
+  --color-line-strong: #d6d3c8;
+  --color-ink: #13201a;
+  --color-muted: #66706a;
+  --color-subtle: #8f968f;
+  --color-sage: #e9f0eb;
+  --color-sage-600: #3f7a5a;
+  --color-brand: #1c4a35;
+  --color-brand-hover: #163c2b;
+  --color-honey: #f6e7a8;
+  --color-honey-600: #b48a12;
+  --color-rose: #fbe9e5;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+  --shadow-xs: 0 1px 2px rgba(19, 32, 26, 0.05);
+  --shadow-sm: 0 1px 2px rgba(19, 32, 26, 0.04), 0 2px 6px -2px rgba(19, 32, 26, 0.06);
+  --shadow-pop: 0 12px 32px -12px rgba(19, 32, 26, 0.22), 0 2px 6px rgba(19, 32, 26, 0.04);
+}
+
+/* Dans l'application, l'interface passe en Geist : lisible, précise, sans effet d'affiche. */
+.app {
+  --font-sans: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-weight-bold: 620;
+  --font-weight-extrabold: 680;
+  font-family: var(--font-sans);
+  font-feature-settings: 'ss01', 'cv11';
+  color: var(--color-ink);
+  letter-spacing: -0.006em;
+}
+.app .font-display {
+  letter-spacing: -0.022em;
+}
+.app :focus-visible {
+  outline: 2px solid var(--color-sage-600);
+  outline-offset: 2px;
+}
+.app ::selection {
+  background: var(--color-honey);
+}
+
+@utility tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+@utility shimmer {
+  background: linear-gradient(90deg, rgba(19, 32, 26, 0.045) 25%, rgba(19, 32, 26, 0.085) 37%, rgba(19, 32, 26, 0.045) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease infinite;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
+}
+
+@layer components {
+  /* Boutons : hauteur fixe, coins modérés, retour tactile discret. */
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-danger,
+  .btn-outline {
+    @apply inline-flex h-9 shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3.5 text-[13px] font-medium transition-[background-color,box-shadow,color,transform] duration-150 active:translate-y-px disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-sm {
+    @apply h-8 gap-1.5 px-2.5 text-[12.5px];
+  }
+  .btn-primary {
+    @apply bg-brand text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(19,32,26,0.25)] hover:bg-brand-hover;
+  }
+  .btn-secondary,
+  .btn-outline {
+    @apply bg-white text-ink shadow-xs ring-1 ring-inset ring-line-strong hover:bg-canvas;
+  }
+  .btn-ghost {
+    @apply text-muted hover:bg-ink/5 hover:text-ink;
+  }
+  .btn-danger {
+    @apply bg-danger text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] hover:bg-[#8e3523];
+  }
+  .icon-btn {
+    @apply grid size-8 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-ink/5 hover:text-ink;
+  }
+  .kbd {
+    @apply inline-grid h-5 min-w-5 place-items-center rounded border border-line bg-white px-1 font-mono text-[10.5px] text-subtle;
+  }
+}

@@ -1,0 +1,186 @@
+# UniGuide — Backend (Django REST)
+
+## Installation
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env            # puis remplir les valeurs
+.venv/bin/python manage.py migrate
+.venv/bin/python manage.py seed_academics      # établissements / filières / semestres de démo
+.venv/bin/python manage.py seed_demo           # comptes, cours, PDF, évaluations et notes de démo
+.venv/bin/python manage.py createsuperuser     # accès à /admin
+.venv/bin/python manage.py runserver           # http://127.0.0.1:8000
+.venv/bin/python manage.py test                # tests
+```
+
+Le front-end (Vite) transmet automatiquement les appels `/api` à `http://127.0.0.1:8000`.
+
+**Base de données** : SQLite par défaut. Pour PostgreSQL, renseigner `POSTGRES_DB`,
+`POSTGRES_USER`, `POSTGRES_PASSWORD` dans `.env`, puis relancer `migrate`.
+
+## API d'authentification
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/academics/structure/` | Établissements → filières → semestres (public) |
+| POST | `/api/auth/register/` | Inscription e-mail + mot de passe |
+| POST | `/api/auth/login/` | Connexion e-mail + mot de passe |
+| POST | `/api/auth/google/` | Inscription / connexion avec Google |
+| POST | `/api/auth/token/refresh/` | Renouvellement du jeton d'accès |
+| GET / PATCH | `/api/auth/me/` | Profil de l'utilisateur connecté |
+| POST | `/api/auth/register-institution/` | Inscription d'un établissement et de son administrateur |
+| GET / POST | `/api/auth/invitations/<jeton>/` | Lire une invitation / l'accepter (choix du mot de passe) |
+
+Les réponses de connexion contiennent `user`, `access` (30 min) et `refresh` (7 jours).
+
+## API de l'espace étudiant
+
+Toutes ces routes exigent un jeton d'un compte **étudiant** (un enseignant reçoit 403).
+Les cours et le diagnostic exigent aussi un parcours complet (filière + semestre).
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/student/dashboard/` | Synthèse : moyenne, priorités, dernières notes, cours récents, évaluations à venir |
+| GET | `/api/student/subjects/` | Matières du semestre avec leurs cours publiés (UC03) |
+| GET | `/api/student/courses/<id>/` | Détail d'un cours : chapitres et documents |
+| GET | `/api/student/documents/<id>/file/` | PDF protégé (404 si le cours n'est pas celui de l'étudiant) |
+| GET | `/api/student/grades/` | Notes **de l'étudiant connecté uniquement** (UC04, V04), avec historique des modifications |
+| GET | `/api/student/diagnosis/` | Diagnostic à base de règles (UC05, §7.3) |
+| GET | `/api/notifications/` | Notifications (`?unread=1` pour les non lues) |
+| PATCH | `/api/notifications/<id>/` | `{"is_read": true}` |
+| POST | `/api/notifications/read-all/` | Tout marquer comme lu |
+
+**Règles du diagnostic** (`student/diagnosis.py`) : notes ramenées sur 20 et pondérées ;
+moyenne < 10 → prioritaire, < 12 → à surveiller, sinon solide ; tendance = dernière note
+comparée aux précédentes (±1 point) ; fiabilité selon le nombre de notes. En dessous de
+3 notes au total, le diagnostic l'indique au lieu de conclure.
+
+**Traçabilité des notes** : toute saisie passe par `assessments.services.record_grade`
+(validation 0 ≤ note ≤ note max, entrée dans `GradeHistory`), y compris depuis l'admin.
+
+**Notifications automatiques** : nouvelle note et nouveau cours publié (`notifications/signals.py`).
+
+**Fichiers** : les PDF sont stockés dans `media/` (ignoré par git) et ne sont jamais servis
+publiquement ; ils passent par la vue protégée ci-dessus.
+
+## Rôles et comptes
+
+| Rôle | Création du compte | Espace |
+|---|---|---|
+| Étudiant | Inscription libre (e-mail ou Google), dans un établissement **actif** | `/etudiant` |
+| Administrateur d'établissement | Inscription de l'établissement (`/etablissement/inscription`) ; l'établissement reste **en attente** jusqu'à sa validation dans `/admin` (action « Valider les établissements ») | `/etablissement` |
+| Enseignant | Créé par l'administrateur de son établissement, **par invitation** : lien à usage unique valable 7 jours (seule l'empreinte SHA-256 du jeton est stockée). L'enseignant choisit son mot de passe ou se connecte avec Google | `/enseignant` |
+
+Un enseignant ne gère que les matières qui lui sont **affectées pour l'année en cours**,
+et seulement les étudiants inscrits dans le semestre de ces matières (cahier des charges §2).
+
+## API de l'établissement (`/api/institution/`, administrateur d'un établissement actif)
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `overview/` | Statut, compteurs, mise en place (accessible même en attente) |
+| GET / POST | `programs/` | Filières (création avec N semestres) |
+| PATCH / DELETE | `programs/<id>/` | Renommer / supprimer (si vide) |
+| GET / POST | `subjects/` | Matières (`?program=`, `?semester=`) |
+| PATCH / DELETE | `subjects/<id>/` | Nom, coefficient / suppression (si aucun cours ni évaluation) |
+| GET / POST | `teachers/` | Liste / invitation (renvoie `invite_url`, affiché une seule fois) |
+| PATCH | `teachers/<id>/` | Nom, `is_active` (désactivation) |
+| POST | `teachers/<id>/invitation/` | Nouveau lien (l'ancien est révoqué) |
+| POST / DELETE | `assignments/`, `assignments/<id>/` | Affecter / retirer une matière (année en cours) |
+| GET | `students/` | Étudiants inscrits (lecture seule) |
+
+## API de l'enseignant (`/api/teacher/`)
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `dashboard/` | Matières, moyennes de classe, notes à saisir, évaluations à venir |
+| GET | `subjects/<id>/`, `subjects/<id>/students/` | Détail d'une matière ; étudiants avec moyenne, statut, tendance |
+| POST / GET / PATCH / DELETE | `courses/`, `courses/<id>/` | Cours (publier → notification des étudiants) |
+| POST | `courses/<id>/chapters/`, `courses/<id>/documents/` | Chapitre ; dépôt PDF (multipart, 10 Mo, vrai PDF vérifié) |
+| PATCH / DELETE | `chapters/<id>/`, `documents/<id>/` | Modifier / supprimer |
+| POST / PATCH / DELETE | `assessments/`, `assessments/<id>/` | Évaluations (suppression impossible si notée) |
+| GET / POST | `assessments/<id>/grades/` | Feuille de notes ; saisie groupée via `record_grade` (tout ou rien) |
+| GET | `assessments/<id>/history/` | Historique des modifications |
+
+## API des classes (`/api/classes/`, enseignant ou étudiant)
+
+Une **classe** = une matière : l'enseignant y accède s'il en est affecté pour l'année en cours,
+l'étudiant si elle appartient à son semestre (établissement actif uniquement). Sinon : 404.
+
+| Méthode | Chemin | Rôle |
+|---|---|---|
+| GET | `/api/classes/` | Mes classes (+ prochaine évaluation) |
+| GET | `/api/classes/<id>/` | En-tête de la classe, évaluations à venir |
+| GET | `/api/classes/<id>/stream/` | Flux : annonces + cours publiés, avec commentaires |
+| POST | `/api/classes/<id>/posts/` | Publier une annonce (enseignant) → notifie les étudiants |
+| PATCH / DELETE | `/api/classes/posts/<id>/` | Modifier / supprimer une annonce (enseignant) |
+| POST | `/api/classes/<id>/comments/` | Commenter `{post ou course, body}` → notifie l'enseignant et l'auteur |
+| DELETE | `/api/classes/comments/<id>/` | Supprimer : l'auteur ou l'enseignant de la classe |
+| GET | `/api/classes/<id>/classwork/` | Cours (chapitres, PDF) et évaluations ; l'étudiant voit sa note |
+| GET | `/api/classes/<id>/people/` | Enseignants et étudiants (e-mails visibles par l'enseignant seulement) |
+| POST | `/api/institution/classes/` | (admin) Créer une classe : filière existante ou nouvelle + semestre + matière, affectée à l'enseignant |
+| GET | `/api/classes/<id>/gradebook/` | Enseignant : grille étudiants × évaluations ; étudiant : ses notes uniquement |
+
+## Comptes de démo (après `seed_demo`, mot de passe `UniGuide-Demo-2026`)
+
+- étudiant : `etudiant.demo@uniguide.test`
+- enseignant : `enseignant.demo@uniguide.test`
+- administrateur : `admin.demo@uniguide.test` (Université Démo des Sciences)
+- un second enseignant, invité mais pas encore activé : son lien est affiché par la commande.
+
+## Connexion avec Google — configuration
+
+1. Ouvrir [Google Cloud Console](https://console.cloud.google.com/) → créer (ou choisir) un projet.
+2. **API et services → Écran de consentement OAuth** : type « Externe », nom de l'application
+   « UniGuide », e-mail d'assistance. Ajouter les comptes de test tant que l'application est en mode test.
+3. **Identifiants → Créer des identifiants → ID client OAuth** → type **Application Web**.
+4. **Origines JavaScript autorisées** : `http://localhost:5173` (et l'URL de production plus tard).
+   Aucune URI de redirection n'est nécessaire (mode popup).
+5. Copier l'ID client et le code secret :
+   - `backend/.env` : `GOOGLE_CLIENT_ID=…` et `GOOGLE_CLIENT_SECRET=…`
+   - `frontend/.env.local` : `VITE_GOOGLE_CLIENT_ID=…` (le même ID client)
+6. Redémarrer le backend et `npm run dev`.
+
+### Fonctionnement et sécurité
+
+1. Le bouton « Continuer avec Google » ouvre la fenêtre Google (choix du compte, autorisation)
+   via Google Identity Services et reçoit un **code d'autorisation** à usage unique.
+2. Le front-end l'envoie à `POST /api/auth/google/` avec l'en-tête `X-Requested-With`
+   (protection CSRF recommandée par Google).
+3. Le backend échange le code contre un **ID token** avec le secret client (jamais exposé au navigateur),
+   puis le vérifie : signature (clés publiques de Google), émetteur, audience = notre client ID,
+   expiration, e-mail vérifié (`accounts/google.py`).
+4. Le compte est récupéré (même identifiant Google), lié (même e-mail) ou créé comme étudiant
+   (`accounts/services.py`). Un compte créé via Google complète ensuite son parcours académique
+   depuis le tableau de bord.
+
+## Inscription des étudiants : validation par l'établissement
+
+Une inscription étudiante (formulaire ou Google) est une **demande** (`enrollment_status = pending`).
+Tant qu'elle n'est pas validée, l'étudiant n'accède à aucune donnée de l'établissement
+(classes, cours, PDF, notes, diagnostic, QCM) et n'apparaît dans aucune liste d'enseignant.
+Changer d'établissement, de filière, de niveau ou de semestre renvoie une nouvelle demande.
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/institution/students/?status=pending` | Demandes en attente (`approved`, `rejected` aussi) |
+| POST | `/api/institution/students/<id>/enrollment/` | `{"decision": "approve" \| "reject", "note": "motif"}` — horodaté, nominatif, notifie l'étudiant |
+
+## QCM générés par IA (`/api/quizzes/`, étudiant inscrit ou enseignant)
+
+Les QCM d'entraînement sont rédigés par Claude (API Anthropic) **à partir des PDF du cours**
+(envoyés tels quels au modèle). Les bonnes réponses ne sont renvoyées qu'après soumission.
+Ce score n'est jamais une note officielle.
+
+Configuration (`backend/.env`) : `ANTHROPIC_API_KEY` (obligatoire), `QUIZ_MODEL` (défaut `claude-opus-5-5`),
+`QUIZ_DAILY_LIMIT` (défaut 10 générations par utilisateur et par jour). Sans clé, l'interface affiche
+« Générateur non configuré ».
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/quizzes/` | Cours disponibles, historique, statistiques, `available` |
+| POST | `/api/quizzes/` | `{"course", "chapter"?, "difficulty": "easy\|medium\|hard", "count": 5\|10\|15}` |
+| GET / DELETE | `/api/quizzes/<id>/` | QCM (sans réponses tant qu'il n'est pas soumis) |
+| POST | `/api/quizzes/<id>/submit/` | `{"answers": [0-3 ou null, …]}` → score, corrigé et explications |

@@ -1,0 +1,16 @@
+from django.contrib import admin
+from django.urls import include, path
+
+urlpatterns = [
+    path('admin/', admin.site.urls),
+    path('api/auth/', include('accounts.urls')),
+    path('api/academics/', include('academics.urls')),
+    path('api/student/', include('student.urls')),
+    path('api/notifications/', include('notifications.urls')),
+    path('api/institution/', include('institution.urls')),
+    path('api/teacher/', include('teacher.urls')),
+    path('api/superadmin/', include('superadmin.urls')),
+    path('api/classes/', include('classroom.urls')),
+    path('api/quizzes/', include('quizzes.urls')),
+    path('api/coach/', include('coach.urls')),
+]
