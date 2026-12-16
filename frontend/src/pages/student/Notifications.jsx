@@ -1,36 +1,34 @@
-import { motion } from 'framer-motion'
-import { Bell, BookOpen, CheckCheck, ClipboardList, Clock, Info } from 'lucide-react'
+import { Bell, CheckCheck } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router'
+import Button from '../../components/app/AppButton'
+import NotificationRow from '../../components/app/NotificationRow'
 import { EmptyState, ErrorState, PageHeader, PageSkeleton } from '../../components/app/ui'
+import { useAuth } from '../../auth/useAuth'
 import { useApi } from '../../hooks/useApi'
 import { apiFetch } from '../../lib/api'
-import { formatRelative } from '../../lib/format'
-import { easeOutExpo } from '../../lib/motion'
-
-const kinds = {
-  course: { icon: BookOpen, tone: 'bg-mint' },
-  grade: { icon: ClipboardList, tone: 'bg-sun' },
-  reminder: { icon: Clock, tone: 'bg-coral' },
-  info: { icon: Info, tone: 'bg-forest-900/10' },
-}
+import { useToast } from '../../lib/toast'
 
 const filters = [
   { value: 'all', label: 'Toutes' },
   { value: 'unread', label: 'Non lues' },
 ]
 
+// Ce qui déclenche une notification, selon le rôle — affiché sous le titre.
+const intro = {
+  student: 'Nouveaux cours, évaluations programmées, notes publiées ou corrigées, messages de classe et décision d’inscription.',
+  teacher: 'Messages et commentaires dans vos classes, et informations de votre établissement.',
+  admin: 'Demandes d’inscription des étudiants et changements de statut de votre établissement.',
+}
+
 export default function Notifications() {
+  const { user } = useAuth()
   const [filter, setFilter] = useState('all')
   const { data, error, loading, reload } = useApi(filter === 'unread' ? '/notifications/?unread=1' : '/notifications/')
   const { refreshUnread } = useOutletContext() ?? {}
   const navigate = useNavigate()
-  const [actionError, setActionError] = useState(null)
-
-  const after = () => {
-    reload()
-    refreshUnread?.()
-  }
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
 
   const open = async (n) => {
     if (!n.is_read) {
@@ -42,40 +40,38 @@ export default function Notifications() {
       }
     }
     if (n.link) navigate(n.link)
-    else after()
+    else reload()
   }
 
   const readAll = async () => {
-    setActionError(null)
+    setBusy(true)
     try {
       await apiFetch('/notifications/read-all/', { method: 'POST' })
-      after()
+      reload()
+      refreshUnread?.()
     } catch (err) {
-      setActionError(err)
+      toast({ title: 'Action impossible', description: err.message, tone: 'error' })
+    } finally {
+      setBusy(false)
     }
   }
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <PageHeader
-        eyebrow="Notifications"
-        title="Ce qui s’est passé récemment."
+        title="Notifications"
         actions={
           data?.unread > 0 && (
-            <button
-              type="button"
-              onClick={readAll}
-              className="inline-flex items-center gap-2 rounded-full bg-forest-900 px-4 py-2 text-sm font-bold text-cream"
-            >
-              <CheckCheck className="size-4" /> Tout marquer comme lu
-            </button>
+            <Button variant="secondary" icon={CheckCheck} loading={busy} onClick={readAll}>
+              Tout marquer comme lu
+            </Button>
           )
         }
       >
-        Nouveaux cours, nouvelles notes et rappels.
+        {intro[user?.role] ?? 'Ce qui s’est passé récemment sur votre compte.'}
       </PageHeader>
 
-      <div role="tablist" aria-label="Filtrer" className="inline-flex rounded-full bg-ink/5 p-1">
+      <div role="tablist" aria-label="Filtrer" className="inline-flex rounded-lg bg-canvas p-1 ring-1 ring-line">
         {filters.map((f) => (
           <button
             key={f.value}
@@ -83,61 +79,33 @@ export default function Notifications() {
             role="tab"
             aria-selected={filter === f.value}
             onClick={() => setFilter(f.value)}
-            className={`rounded-full px-4 py-1.5 text-sm font-bold transition-colors ${
-              filter === f.value ? 'bg-brand text-white' : 'text-muted hover:text-forest-900'
+            className={`rounded-md px-3.5 py-1.5 text-[13px] transition-colors ${
+              filter === f.value ? 'bg-white font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'
             }`}
           >
             {f.label}
-            {f.value === 'unread' && data?.unread > 0 ? ` (${data.unread})` : ''}
+            {f.value === 'unread' && data?.unread > 0 && <span className="tabular ml-1.5 text-subtle">{data.unread}</span>}
           </button>
         ))}
       </div>
 
-      {actionError && <ErrorState error={actionError} />}
-
-      {loading ? (
+      {loading && !data ? (
         <PageSkeleton />
       ) : error ? (
         <ErrorState error={error} onRetry={reload} />
-      ) : data && data.results.length === 0 ? (
-        <EmptyState icon={Bell} title={filter === 'unread' ? 'Tout est lu' : 'Aucune notification'}>
-          {filter === 'unread' ? 'Tu es à jour.' : 'Tu seras prévenu dès qu’un cours ou une note sera publié.'}
+      ) : data.results.length === 0 ? (
+        <EmptyState icon={Bell} title={filter === 'unread' ? 'Tout est lu' : 'Aucune notification pour l’instant'}>
+          {filter === 'unread' ? 'Vous êtes à jour.' : 'Vous serez prévenu ici et sur la cloche en haut de l’écran.'}
         </EmptyState>
-      ) : data ? (
-        <ul className="space-y-2.5">
-          {data.results.map((n, i) => {
-            const { icon: Icon, tone } = kinds[n.kind] ?? kinds.info
-            return (
-              <motion.li
-                key={n.id}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.03, duration: 0.45, ease: easeOutExpo }}
-              >
-                <button
-                  type="button"
-                  onClick={() => open(n)}
-                  className={`flex w-full items-start gap-4 rounded-xl p-4 text-left ring-2 transition hover:-translate-y-0.5 ${
-                    n.is_read ? 'bg-white/60 ring-forest-900/8' : 'bg-white ring-forest-900/20'
-                  }`}
-                >
-                  <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${tone}`}>
-                    <Icon className="size-4.5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className={`block text-sm ${n.is_read ? 'font-semibold text-muted' : 'font-bold'}`}>
-                      {n.title}
-                    </span>
-                    {n.message && <span className="mt-0.5 block text-sm text-muted">{n.message}</span>}
-                    <span className="mt-1 block text-xs text-subtle">{formatRelative(n.created_at)}</span>
-                  </span>
-                  {!n.is_read && <span className="mt-1.5 size-2.5 shrink-0 rounded-full bg-coral" aria-label="Non lue" />}
-                </button>
-              </motion.li>
-            )
-          })}
+      ) : (
+        <ul className="divide-y divide-line overflow-hidden rounded-xl bg-white ring-1 ring-line">
+          {data.results.map((n) => (
+            <li key={n.id}>
+              <NotificationRow n={n} onOpen={open} compact />
+            </li>
+          ))}
         </ul>
-      ) : null}
+      )}
     </div>
   )
 }

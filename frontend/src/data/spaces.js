@@ -50,7 +50,10 @@ export const spaces = {
       { label: 'Filières et matières', to: '/etablissement/structure', icon: Network, ready: true },
       { label: 'Étudiants', to: '/etablissement/etudiants', icon: GraduationCap, ready: true },
     ],
-    account: [{ label: 'Mon profil', to: '/etablissement/profil', icon: UserRound, ready: true }],
+    account: [
+      { label: 'Notifications', to: '/etablissement/notifications', icon: Bell, ready: true },
+      { label: 'Mon profil', to: '/etablissement/profil', icon: UserRound, ready: true },
+    ],
   },
   platform: {
     home: '/plateforme',

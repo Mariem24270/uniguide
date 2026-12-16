@@ -10,7 +10,8 @@ import { apiFetch } from '../../lib/api'
 import { classLink, classTheme } from '../../lib/classTheme'
 import { easeOutExpo } from '../../lib/motion'
 import Avatar from './Avatar'
-import ConfirmDialog from './ConfirmDialog'
+import NotificationRow from './NotificationRow'
+import LogoutDialog from './LogoutDialog'
 import { PageSkeleton } from './ui'
 
 const roleLabels = {
@@ -20,7 +21,10 @@ const roleLabels = {
   superadmin: 'Super-administrateur',
 }
 
-/** Nombre de notifications non lues, rafraîchi à chaque navigation et toutes les minutes. */
+/**
+ * Nombre de notifications non lues : rafraîchi à chaque navigation, toutes les 20 s
+ * tant que l'onglet est visible, et dès que l'utilisateur revient sur l'onglet.
+ */
 function useUnreadCount(enabled) {
   const location = useLocation()
   const [count, setCount] = useState(0)
@@ -34,11 +38,121 @@ function useUnreadCount(enabled) {
 
   useEffect(() => {
     refresh()
-    const id = setInterval(refresh, 60_000)
-    return () => clearInterval(id)
+    const id = setInterval(() => document.visibilityState === 'visible' && refresh(), 20_000)
+    const onFocus = () => refresh()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      clearInterval(id)
+      window.removeEventListener('focus', onFocus)
+    }
   }, [refresh, location.pathname])
 
   return [count, refresh]
+}
+
+/** Cloche de l'en-tête : panneau des dernières notifications, sans quitter la page. */
+function NotificationBell({ to, unread, refreshUnread }) {
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState(null)
+  const [failed, setFailed] = useState(false)
+  const ref = useDismiss(open, setOpen)
+
+  const load = useCallback(() => {
+    setFailed(false)
+    apiFetch('/notifications/')
+      .then((data) => setItems(data.results.slice(0, 8)))
+      .catch(() => setFailed(true))
+  }, [])
+
+  const toggle = () => {
+    if (!open) load()
+    setOpen((o) => !o)
+  }
+
+  const openItem = async (n) => {
+    setOpen(false)
+    if (!n.is_read) {
+      setItems((list) => list?.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)))
+      await apiFetch(`/notifications/${n.id}/`, { method: 'PATCH', body: { is_read: true } }).catch(() => {})
+      refreshUnread()
+    }
+    if (n.link) navigate(n.link)
+  }
+
+  const readAll = async () => {
+    await apiFetch('/notifications/read-all/', { method: 'POST' }).catch(() => {})
+    setItems((list) => list?.map((x) => ({ ...x, is_read: true })))
+    refreshUnread()
+  }
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={unread ? `Notifications : ${unread} non lue${unread > 1 ? 's' : ''}` : 'Notifications'}
+        className="icon-btn relative"
+      >
+        <Bell className="size-4" strokeWidth={1.8} />
+        {unread > 0 && (
+          <span className="tabular absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-white">
+            {unread > 9 ? '9+' : unread}
+          </span>
+        )}
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="dialog"
+            aria-label="Notifications récentes"
+            initial={{ opacity: 0, y: -4, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={{ duration: 0.14 }}
+            className="absolute right-0 top-full z-50 mt-2 w-[min(24rem,calc(100vw-2rem))] origin-top-right overflow-hidden rounded-xl bg-white shadow-pop ring-1 ring-line"
+          >
+            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+              <p className="text-[13.5px] font-medium text-ink">
+                Notifications
+                {unread > 0 && <span className="tabular ml-1.5 text-muted">· {unread} non lue{unread > 1 ? 's' : ''}</span>}
+              </p>
+              {unread > 0 && (
+                <button type="button" onClick={readAll} className="text-[12.5px] text-brand hover:underline">
+                  Tout marquer comme lu
+                </button>
+              )}
+            </div>
+            <div className="max-h-[26rem] divide-y divide-line overflow-y-auto">
+              {failed ? (
+                <p className="px-4 py-8 text-center text-[13px] text-muted">
+                  Impossible de charger les notifications.{' '}
+                  <button type="button" onClick={load} className="text-brand hover:underline">Réessayer</button>
+                </p>
+              ) : items == null ? (
+                <div className="space-y-3 p-4">
+                  {[0, 1, 2].map((i) => <div key={i} className="shimmer h-12 rounded-lg" />)}
+                </div>
+              ) : items.length === 0 ? (
+                <p className="px-4 py-10 text-center text-[13px] text-muted">Aucune notification pour l’instant.</p>
+              ) : (
+                items.map((n) => <NotificationRow key={n.id} n={n} onOpen={openItem} compact />)
+              )}
+            </div>
+            <Link
+              to={to}
+              onClick={() => setOpen(false)}
+              className="block border-t border-line px-4 py-2.5 text-center text-[13px] font-medium text-ink hover:bg-canvas"
+            >
+              Voir toutes les notifications
+            </Link>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
 }
 
 /** Ferme un menu au clic extérieur ou sur Échap. */
@@ -377,6 +491,7 @@ export default function AppLayout({ space = 'student' }) {
     setDrawer(false)
     setConfirmLogout(true)
   }
+  const closeLogout = useCallback(() => setConfirmLogout(false), [])
   const doLogout = () => {
     setConfirmLogout(false)
     logout()
@@ -398,7 +513,7 @@ export default function AppLayout({ space = 'student' }) {
       <div className="min-w-0 flex-1 lg:py-2 lg:pr-2">
         <div
           id="app-scroll"
-          className="flex min-h-svh flex-col bg-white lg:h-[calc(100svh-1rem)] lg:min-h-0 lg:overflow-y-auto lg:rounded-xl lg:shadow-xs lg:ring-1 lg:ring-line"
+          className="relative flex min-h-svh flex-col bg-white lg:h-[calc(100svh-1rem)] lg:min-h-0 lg:overflow-y-auto lg:rounded-xl lg:shadow-xs lg:ring-1 lg:ring-line"
         >
           <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 border-b border-line bg-white px-3 sm:px-4">
             <button
@@ -424,16 +539,7 @@ export default function AppLayout({ space = 'student' }) {
               )}
             </nav>
             <div className="ml-auto flex items-center gap-1">
-              {notif && (
-                <Link
-                  to={notif}
-                  aria-label={unread ? `Notifications : ${unread} non lue${unread > 1 ? 's' : ''}` : 'Notifications'}
-                  className="icon-btn relative"
-                >
-                  <Bell className="size-4" strokeWidth={1.8} />
-                  {unread > 0 && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-danger ring-2 ring-white" />}
-                </Link>
-              )}
+              {notif && <NotificationBell to={notif} unread={unread} refreshUnread={refreshUnread} />}
               <Link to={config.account.at(-1).to} aria-label="Mon profil" className="rounded-full p-1 lg:hidden">
                 <Avatar user={user} size="xs" />
               </Link>
@@ -476,16 +582,7 @@ export default function AppLayout({ space = 'student' }) {
         )}
       </AnimatePresence>
 
-      <ConfirmDialog
-        open={confirmLogout}
-        onClose={() => setConfirmLogout(false)}
-        onConfirm={doLogout}
-        title="Se déconnecter ?"
-        confirmLabel="Se déconnecter"
-        danger
-      >
-        Vous allez quitter votre session UniGuide sur cet appareil. Vous pourrez vous reconnecter à tout moment.
-      </ConfirmDialog>
+      <LogoutDialog open={confirmLogout} onClose={closeLogout} onConfirm={doLogout} />
     </div>
   )
 }

@@ -1,6 +1,5 @@
-import { AnimatePresence, motion } from 'framer-motion'
-import { BookOpenCheck, FileText, KeyRound, ListChecks, Sparkles, Trash2, Trophy } from 'lucide-react'
-import { useState } from 'react'
+import { BookOpenCheck, Cpu, FileText, Library, ListChecks, Sparkles, Trash2, Trophy } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useAuth } from '../../auth/useAuth'
 import Button from '../../components/app/AppButton'
@@ -16,28 +15,48 @@ import { quizBase, scoreTone } from './quizUtils'
 
 const difficulties = [
   { value: 'easy', label: 'Facile', hint: 'Définitions et notions clés' },
-  { value: 'medium', label: 'Intermédiaire', hint: 'Compréhension et application' },
+  { value: 'medium', label: 'Moyen', hint: 'Compréhension et application' },
   { value: 'hard', label: 'Difficile', hint: 'Raisonnement et cas pratiques' },
 ]
-const counts = [5, 10, 15]
-
-const generatingSteps = ['Lecture des documents du cours…', 'Repérage des notions importantes…', 'Rédaction des questions…', 'Vérification des réponses…']
+const presets = [5, 10, 15, 20]
+const kinds = [
+  { value: 'single', label: 'Choix unique', hint: 'Une seule bonne réponse' },
+  { value: 'multiple', label: 'Choix multiples', hint: 'Plusieurs bonnes réponses' },
+]
 
 export default function QuizHome() {
   const { user } = useAuth()
   const base = quizBase(user)
   const { data, error, loading, reload } = useApi('/quizzes/')
   const isTeacher = user.role === 'teacher'
+  const running = data?.quizzes.some((q) => q.status === 'generating')
+
+  // Tant qu'un QCM est en cours de génération, l'historique se met à jour tout seul.
+  useEffect(() => {
+    if (!running) return
+    const id = setInterval(reload, 4000)
+    return () => clearInterval(id)
+  }, [running, reload])
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <PageHeader eyebrow="QCM" title="Entraîne-toi sur tes cours">
+      <PageHeader
+        eyebrow="QCM"
+        title={isTeacher ? 'QCM de vos cours' : 'Entraîne-toi sur tes cours'}
+        actions={
+          isTeacher && (
+            <Button variant="secondary" icon={Library} to="/enseignant/qcm/banque">
+              Banque de questions
+            </Button>
+          )
+        }
+      >
         {isTeacher
-          ? 'Générez un QCM à partir des PDF de vos cours pour vérifier ce que vos étudiants y trouveront.'
-          : 'Choisis un cours ou un chapitre : un QCM est rédigé à partir de ses documents, puis corrigé et expliqué.'}
+          ? 'Rédigez vos questions dans la banque, puis testez le QCM que vos étudiants obtiendront.'
+          : 'Choisis un cours ou un chapitre : tu obtiens un QCM tiré de ce cours, corrigé et expliqué.'}
       </PageHeader>
 
-      {loading ? (
+      {loading && !data ? (
         <PageSkeleton />
       ) : error ? (
         <ErrorState error={error} onRetry={reload} />
@@ -54,36 +73,32 @@ export default function QuizHome() {
 function Generator({ data, base }) {
   const [params] = useSearchParams()
   const navigate = useNavigate()
-  const { toast } = useToast()
   const preset = data.courses.find((c) => String(c.id) === params.get('cours'))
   const [course, setCourse] = useState(preset ? String(preset.id) : '')
   const [chapter, setChapter] = useState(params.get('chapitre') ?? '')
   const [difficulty, setDifficulty] = useState('medium')
   const [count, setCount] = useState(10)
+  const [custom, setCustom] = useState(false)
+  const [kind, setKind] = useState('single')
   const [generating, setGenerating] = useState(false)
   const [formError, setFormError] = useState('')
+  const [engine, setEngine] = useState(data.ai.available ? 'ai' : 'free')
+  const free = engine === 'free'
+  const max = data.max_questions
 
   const selected = data.courses.find((c) => String(c.id) === course)
   const selectedChapter = selected?.chapters.find((ch) => String(ch.id) === chapter)
   const docs = selectedChapter ? selectedChapter.documents : selected?.documents ?? 0
-
-  if (!data.available) {
-    return (
-      <Card>
-        <CardTitle icon={KeyRound}>Générateur non configuré</CardTitle>
-        <p className="text-[14px] leading-relaxed text-muted">
-          La génération de QCM s’appuie sur un modèle d’IA (Claude, d’Anthropic) qui lit les PDF de tes cours. Il
-          n’est pas encore activé sur ce serveur : l’administrateur doit renseigner la clé <code className="kbd">ANTHROPIC_API_KEY</code>{' '}
-          dans le fichier <code className="kbd">backend/.env</code>, puis redémarrer le serveur.
-        </p>
-      </Card>
-    )
-  }
+  const bank = selectedChapter ? selectedChapter.bank : selected?.bank ?? 0
+  const noContent = Boolean(selected) && (free ? docs + bank === 0 : docs === 0)
+  const blocked = !free && data.remaining_today === 0
+  const badCount = !Number.isInteger(count) || count < 3 || count > max
 
   if (data.courses.length === 0) {
     return (
       <EmptyState icon={BookOpenCheck} title="Aucun cours disponible">
-        Les QCM sont rédigés à partir des PDF publiés dans tes cours. Dès qu’un cours sera publié, tu pourras t’entraîner.
+        Les QCM sont générés à partir des cours publiés par tes enseignants. Dès qu’un cours sera publié, tu pourras
+        t’entraîner.
       </EmptyState>
     )
   }
@@ -92,18 +107,20 @@ function Generator({ data, base }) {
     e.preventDefault()
     setFormError('')
     if (!course) return setFormError('Choisis un cours.')
+    if (badCount) return setFormError(`Choisis entre 3 et ${max} questions.`)
     setGenerating(true)
     try {
       const quiz = await apiFetch('/quizzes/', {
         method: 'POST',
-        body: { course: Number(course), chapter: chapter ? Number(chapter) : null, difficulty, count },
+        body: {
+          course: Number(course),
+          chapter: chapter ? Number(chapter) : null,
+          difficulty,
+          count,
+          kind: free ? 'single' : kind,
+          engine,
+        },
       })
-      if (quiz.skipped_documents?.length) {
-        toast({
-          title: 'Certains documents n’ont pas été utilisés',
-          description: `Trop volumineux : ${quiz.skipped_documents.join(', ')}. Choisis un chapitre pour les inclure.`,
-        })
-      }
       navigate(`${base}/${quiz.id}`)
     } catch (err) {
       setFormError(err.message)
@@ -111,12 +128,54 @@ function Generator({ data, base }) {
     }
   }
 
+  const choiceCard = (active, disabled) =>
+    `rounded-lg px-3 py-2.5 ring-1 transition ${
+      disabled
+        ? 'cursor-not-allowed bg-canvas opacity-60 ring-line'
+        : active
+          ? 'cursor-pointer bg-sage ring-2 ring-brand'
+          : 'cursor-pointer bg-white ring-line hover:ring-line-strong'
+    }`
+
   return (
     <Card className="relative overflow-hidden">
       <CardTitle icon={Sparkles}>Nouveau QCM</CardTitle>
-      <AnimatePresence>{generating && <Generating />}</AnimatePresence>
       <form onSubmit={submit} className="space-y-5" noValidate>
         <FormAlert>{formError}</FormAlert>
+
+        <fieldset>
+          <legend className="mb-2 text-[13px] font-medium text-ink">Moteur</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {[
+              {
+                value: 'ai',
+                icon: Cpu,
+                label: 'Intelligence artificielle',
+                hint: data.ai.available ? `${data.ai.label} · lit le cours et rédige` : data.ai.reason,
+                disabled: !data.ai.available,
+              },
+              { value: 'free', icon: Library, label: 'Sans IA (instantané)', hint: 'Banque de l’enseignant + texte du cours' },
+            ].map((m) => (
+              <label key={m.value} className={`flex items-start gap-2.5 ${choiceCard(engine === m.value, m.disabled)}`}>
+                <input
+                  type="radio"
+                  name="engine"
+                  value={m.value}
+                  checked={engine === m.value}
+                  disabled={m.disabled}
+                  onChange={() => setEngine(m.value)}
+                  className="sr-only"
+                />
+                <m.icon className="mt-0.5 size-4 shrink-0 text-brand" />
+                <span className="min-w-0">
+                  <span className="block text-[13.5px] font-medium text-ink">{m.label}</span>
+                  <span className="block text-[12px] text-muted">{m.hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
         <SelectField
           label="Cours"
           placeholder="Choisir un cours…"
@@ -126,32 +185,74 @@ function Generator({ data, base }) {
         />
         <SelectField
           label="Partie du cours"
-          placeholder={selected ? `Tout le cours (${plural(selected.documents, 'PDF')})` : 'Choisis d’abord un cours'}
+          placeholder={selected ? `Tout le cours (${plural(selected.documents, 'support')})` : 'Choisis d’abord un cours'}
           value={chapter}
           disabled={!selected}
           onChange={(e) => setChapter(e.target.value)}
           options={(selected?.chapters ?? []).map((ch) => ({
             value: String(ch.id),
-            label: `Chapitre ${ch.order} — ${ch.title}${ch.documents ? '' : ' (aucun PDF)'}`,
+            label: `Chapitre ${ch.order} — ${ch.title}${ch.documents || ch.bank ? '' : ' (vide)'}`,
           }))}
         />
-        {selected && docs === 0 && (
-          <p className="rounded-lg bg-honey/40 px-3 py-2.5 text-[13px] text-ink">
-            {selectedChapter ? 'Ce chapitre' : 'Ce cours'} n’a encore aucun PDF : le QCM ne pourrait pas s’appuyer sur le
-            contenu réel du cours.
+        {selected && (
+          <p className="-mt-2 text-[12.5px] text-muted">
+            {plural(docs, 'support PDF', 'supports PDF')}
+            {free && ` · ${plural(bank, 'question de l’enseignant', 'questions de l’enseignant')}`}
           </p>
         )}
+        {noContent && (
+          <p className="rounded-lg bg-honey/40 px-3 py-2.5 text-[13px] text-ink">
+            {selectedChapter ? 'Ce chapitre' : 'Ce cours'} n’a encore {free ? 'ni support ni question dans la banque' : 'aucun support PDF'} :
+            l’IA ne pourrait pas s’appuyer sur le contenu réel du cours.
+          </p>
+        )}
+
+        <fieldset>
+          <legend className="mb-2 text-[13px] font-medium text-ink">Nombre de questions</legend>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-canvas p-1 ring-1 ring-line">
+              {[...presets, 'perso'].map((n) => {
+                const active = n === 'perso' ? custom : !custom && count === n
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => (n === 'perso' ? setCustom(true) : (setCustom(false), setCount(n)))}
+                    aria-pressed={active}
+                    className={`tabular rounded-md px-3.5 py-1.5 text-[13px] transition ${
+                      active ? 'bg-white font-medium text-ink shadow-xs ring-1 ring-line' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {n === 'perso' ? 'Personnalisé' : n}
+                  </button>
+                )
+              })}
+            </div>
+            {custom && (
+              <label className="inline-flex items-center gap-2 text-[13px] text-muted">
+                <input
+                  type="number"
+                  min={3}
+                  max={max}
+                  value={Number.isNaN(count) ? '' : count}
+                  onChange={(e) => setCount(e.target.value === '' ? NaN : Number(e.target.value))}
+                  autoFocus
+                  aria-invalid={badCount}
+                  className={`tabular h-9 w-20 rounded-lg bg-white px-3 text-[13.5px] text-ink outline-none ring-1 focus:ring-2 ${
+                    badCount ? 'ring-danger/50 focus:ring-danger/40' : 'ring-line focus:ring-brand/30'
+                  }`}
+                />
+                de 3 à {max}
+              </label>
+            )}
+          </div>
+        </fieldset>
 
         <fieldset>
           <legend className="mb-2 text-[13px] font-medium text-ink">Difficulté</legend>
           <div className="grid gap-2 sm:grid-cols-3">
             {difficulties.map((d) => (
-              <label
-                key={d.value}
-                className={`cursor-pointer rounded-lg px-3 py-2.5 ring-1 transition ${
-                  difficulty === d.value ? 'bg-sage ring-2 ring-brand' : 'bg-white ring-line hover:ring-line-strong'
-                }`}
-              >
+              <label key={d.value} className={choiceCard(difficulty === d.value)}>
                 <input
                   type="radio"
                   name="difficulty"
@@ -168,68 +269,43 @@ function Generator({ data, base }) {
         </fieldset>
 
         <fieldset>
-          <legend className="mb-2 text-[13px] font-medium text-ink">Nombre de questions</legend>
-          <div className="inline-flex rounded-lg bg-canvas p-1 ring-1 ring-line">
-            {counts.map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => setCount(n)}
-                aria-pressed={count === n}
-                className={`tabular rounded-md px-4 py-1.5 text-[13px] transition ${
-                  count === n ? 'bg-white font-medium text-ink shadow-xs ring-1 ring-line' : 'text-muted hover:text-ink'
-                }`}
-              >
-                {n}
-              </button>
-            ))}
+          <legend className="mb-2 text-[13px] font-medium text-ink">Type de questions</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {kinds.map((k) => {
+              const disabled = free && k.value === 'multiple'
+              return (
+                <label key={k.value} className={choiceCard((free ? 'single' : kind) === k.value, disabled)}>
+                  <input
+                    type="radio"
+                    name="kind"
+                    value={k.value}
+                    checked={(free ? 'single' : kind) === k.value}
+                    disabled={disabled}
+                    onChange={() => setKind(k.value)}
+                    className="sr-only"
+                  />
+                  <span className="block text-[13.5px] font-medium text-ink">{k.label}</span>
+                  <span className="block text-[12px] text-muted">{disabled ? 'Disponible avec l’IA' : k.hint}</span>
+                </label>
+              )
+            })}
           </div>
         </fieldset>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
           <p className="text-[12.5px] text-subtle">
-            {data.remaining_today > 0
-              ? `${plural(data.remaining_today, 'génération restante', 'générations restantes')} aujourd’hui`
-              : 'Limite quotidienne atteinte'}
+            {free
+              ? 'Illimité et instantané'
+              : data.remaining_today > 0
+                ? `${plural(data.remaining_today, 'génération IA restante', 'générations IA restantes')} aujourd’hui`
+                : 'Limite IA du jour atteinte : passe en mode sans IA'}
           </p>
-          <Button type="submit" icon={Sparkles} loading={generating} disabled={!course || docs === 0 || data.remaining_today === 0}>
-            Générer le QCM
+          <Button type="submit" icon={Sparkles} loading={generating} disabled={!course || noContent || blocked || badCount}>
+            {free ? 'Générer le QCM' : 'Générer mon QCM avec l’IA'}
           </Button>
         </div>
       </form>
     </Card>
-  )
-}
-
-function Generating() {
-  const [step, setStep] = useState(0)
-  return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="absolute inset-0 z-10 grid place-items-center bg-white/95 p-6 text-center backdrop-blur-[1px]"
-      role="status"
-    >
-      <div>
-        <div className="mx-auto grid size-12 place-items-center rounded-xl bg-sage">
-          <Sparkles className="size-5 animate-pulse text-brand" />
-        </div>
-        <motion.p
-          key={step}
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          onAnimationComplete={() => setTimeout(() => setStep((s) => Math.min(s + 1, generatingSteps.length - 1)), 6000)}
-          className="mt-4 text-[14px] font-medium text-ink"
-        >
-          {generatingSteps[step]}
-        </motion.p>
-        <p className="mt-1 text-[12.5px] text-muted">Cela prend généralement entre 20 et 60 secondes.</p>
-        <div className="mx-auto mt-4 h-1 w-48 overflow-hidden rounded-full bg-canvas">
-          <div className="shimmer h-full w-full" />
-        </div>
-      </div>
-    </motion.div>
   )
 }
 
@@ -284,10 +360,19 @@ function History({ data, base, onChange }) {
                   <span className="block truncate text-[13.5px] font-medium text-ink group-hover:underline">{q.title}</span>
                   <span className="block truncate text-[12px] text-muted">
                     {q.course.subject}
-                    {q.chapter ? ` · ${q.chapter.title}` : ''} · {q.difficulty_label} · {formatRelative(q.created_at)}
+                    {q.chapter ? ` · ${q.chapter.title}` : ''} · {q.difficulty_label} · {q.kind_label} ·{' '}
+                    {formatRelative(q.created_at)}
                   </span>
                 </span>
-                {q.score == null ? (
+                {q.status === 'generating' ? (
+                  <Badge tone="brand">
+                    <span className="tabular">
+                      Génération… {q.progress}/{q.requested}
+                    </span>
+                  </Badge>
+                ) : q.status === 'failed' ? (
+                  <Badge tone="danger">Échec</Badge>
+                ) : q.score == null ? (
                   <Badge tone="warn">À faire</Badge>
                 ) : (
                   <Badge tone={scoreTone(q.score / q.total)}>

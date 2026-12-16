@@ -1,4 +1,4 @@
-import { ArrowLeft, Eye, EyeOff, FileText, FolderInput, LoaderCircle, Pencil, Plus, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, Eye, EyeOff, FileText, FolderInput, Library, LoaderCircle, Pencil, Plus, Sparkles, Trash2, Upload } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { Card, EmptyState, ErrorState, PageSkeleton } from '../../components/app/ui'
@@ -282,6 +282,12 @@ function CourseEditor({ course, reload }) {
             <Sparkles className="size-4" /> Tester un QCM
           </Link>
         )}
+        <Link
+            to={`/enseignant/qcm/banque?cours=${course.id}`}
+            className="inline-flex items-center gap-2 rounded-full bg-cream/10 px-5 py-2.5 text-sm font-bold text-cream ring-2 ring-cream/25 hover:bg-cream/15"
+          >
+            <Library className="size-4" /> Banque de questions
+          </Link>
       </header>
 
       <FormAlert>{error}</FormAlert>

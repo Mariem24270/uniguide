@@ -288,6 +288,12 @@ class GradebookView(ClassView):
         grades = {}
         for g in Grade.objects.filter(assessment__in=assessments):
             grades[f'{g.student_id}:{g.assessment_id}'] = float(g.score)
-        return Response({'role': role, 'assessments': cols, 'students': rows, 'grades': grades, 'summary': summary})
+        from courses.models import Chapter
+
+        chapters = [{'id': ch.id, 'title': ch.title, 'course': ch.course.title}
+                    for ch in Chapter.objects.filter(course__subject=subject).select_related('course')
+                    .order_by('course__title', 'order_number')]
+        return Response({'role': role, 'assessments': cols, 'students': rows, 'grades': grades, 'summary': summary,
+                         'chapters': chapters})
 
 

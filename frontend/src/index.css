@@ -54,6 +54,12 @@
     overflow-x: clip;
   }
 
+  /* Dans les espaces connectés, le fond du document reprend celui de l'application :
+     un rebond de défilement ne laisse jamais apparaître le vert de la page d'accueil. */
+  body:has(#app-scroll) {
+    background-color: var(--color-canvas);
+  }
+
   /* Grain papier très léger sur toute la page */
   body::after {
     content: '';

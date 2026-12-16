@@ -22,6 +22,7 @@ const Planning = lazy(() => import('./pages/student/Planning'))
 const Progress = lazy(() => import('./pages/student/Progress'))
 const QuizHome = lazy(() => import('./pages/quiz/QuizHome'))
 const QuizPlayer = lazy(() => import('./pages/quiz/QuizPlayer'))
+const QuestionBank = lazy(() => import('./pages/quiz/QuestionBank'))
 const Notifications = lazy(() => import('./pages/student/Notifications'))
 const Profile = lazy(() => import('./pages/student/Profile'))
 const RegisterInstitution = lazy(() => import('./pages/RegisterInstitution'))
@@ -78,6 +79,7 @@ export default function App() {
                 <Route path="classes/:id" element={<ClassPage />} />
                 <Route path="suivi" element={<TeacherDashboard />} />
                 <Route path="qcm" element={<QuizHome />} />
+                <Route path="qcm/banque" element={<QuestionBank />} />
                 <Route path="qcm/:id" element={<QuizPlayer />} />
                 <Route path="notifications" element={<Notifications />} />
                 <Route path="matieres" element={<Navigate to="/enseignant" replace />} />
@@ -92,6 +94,7 @@ export default function App() {
                 <Route path="enseignants" element={<InstitutionTeachers />} />
                 <Route path="structure" element={<InstitutionStructure />} />
                 <Route path="etudiants" element={<InstitutionStudents />} />
+                <Route path="notifications" element={<Notifications />} />
                 <Route path="profil" element={<Profile />} />
               </Route>
 

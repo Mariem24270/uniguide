@@ -94,7 +94,7 @@ function CourseContent() {
             to={`/etudiant/qcm?cours=${course.id}`}
             className="inline-flex items-center gap-2 rounded-lg bg-honey px-4 py-2 text-[13.5px] font-medium text-ink transition hover:brightness-95"
           >
-            <Sparkles className="size-4" /> S’entraîner avec un QCM
+            <Sparkles className="size-4" /> Générer un QCM avec l’IA
           </Link>
           <Link
             to={`/etudiant/assistant?cours=${course.id}`}

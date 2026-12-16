@@ -166,4 +166,18 @@ INSTITUTIONS_AUTO_APPROVE = env_bool('INSTITUTIONS_AUTO_APPROVE', False)
 ANTHROPIC_API_KEY = os.getenv('ANTHROPIC_API_KEY', '')
 QUIZ_MODEL = os.getenv('QUIZ_MODEL', 'claude-opus-5-5')
 QUIZ_DAILY_LIMIT = int(os.getenv('QUIZ_DAILY_LIMIT', '10'))  # générations par utilisateur et par jour
+
+# Génération de QCM par IA. QUIZ_AI_PROVIDER = ollama (modèle open source, local ou distant)
+# ou anthropic (Claude, payant, utilise ANTHROPIC_API_KEY et QUIZ_MODEL).
+QUIZ_AI_PROVIDER = os.getenv('QUIZ_AI_PROVIDER', 'ollama').strip().lower()
+OLLAMA_BASE_URL = os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/')
+OLLAMA_MODEL = os.getenv('OLLAMA_MODEL', 'qwen2.5:3b')
+OLLAMA_API_KEY = os.getenv('OLLAMA_API_KEY', '')  # facultatif : serveur distant protégé (Authorization: Bearer)
+OLLAMA_TIMEOUT = int(os.getenv('OLLAMA_TIMEOUT', '900'))  # secondes par appel au modèle
+OLLAMA_NUM_CTX = int(os.getenv('OLLAMA_NUM_CTX', '8192'))  # fenêtre de contexte demandée au modèle
+QUIZ_BATCH_SIZE = int(os.getenv('QUIZ_BATCH_SIZE', '3'))  # questions demandées par appel au modèle
+QUIZ_CHUNK_CHARS = int(os.getenv('QUIZ_CHUNK_CHARS', '6000'))  # taille d'un extrait de cours envoyé au modèle
+QUIZ_VERIFY = os.getenv('QUIZ_VERIFY', '1') == '1'  # contre-vérification de chaque corrigé (Ollama)
+QUIZ_MAX_QUESTIONS = int(os.getenv('QUIZ_MAX_QUESTIONS', '30'))
+QUIZ_ASYNC = os.getenv('QUIZ_ASYNC', '1') == '1'  # génération en tâche de fond (désactivée dans les tests)
 COACH_DAILY_MESSAGES = int(os.getenv('COACH_DAILY_MESSAGES', '40'))  # questions à l'assistant par jour

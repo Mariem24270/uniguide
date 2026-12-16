@@ -21,4 +21,21 @@ def record_grade(*, assessment, student, score, modified_by, comment=''):
 
     if old_score != grade.score:
         GradeHistory.objects.create(grade=grade, modified_by=modified_by, old_score=old_score, new_score=grade.score)
+        notify_grade(grade, old_score)
     return grade
+
+
+def notify_grade(grade, old_score):
+    """Prévient l'étudiant d'une note nouvelle ou réellement modifiée (jamais pour un simple réenregistrement)."""
+    from notifications.models import Notification
+    from student.diagnosis import fr
+
+    a = grade.assessment
+    on = fr(a.max_score, 2)
+    if old_score is None:
+        title, message = f'Nouvelle note : {a.subject.name}', f'{a.title} — {fr(grade.score, 2)}/{on}'
+    else:
+        title = f'Note modifiée : {a.subject.name}'
+        message = f'{a.title} — {fr(old_score, 2)} → {fr(grade.score, 2)}/{on}'
+    Notification.objects.create(user=grade.student.user, kind=Notification.Kind.GRADE, title=title,
+                                message=message, link='/etudiant/notes')

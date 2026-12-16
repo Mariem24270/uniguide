@@ -170,17 +170,56 @@ Changer d'établissement, de filière, de niveau ou de semestre renvoie une nouv
 
 ## QCM générés par IA (`/api/quizzes/`, étudiant inscrit ou enseignant)
 
-Les QCM d'entraînement sont rédigés par Claude (API Anthropic) **à partir des PDF du cours**
-(envoyés tels quels au modèle). Les bonnes réponses ne sont renvoyées qu'après soumission.
-Ce score n'est jamais une note officielle.
+Un étudiant génère un QCM à partir d'un cours **publié** de son semestre (un enseignant, sur ses propres
+cours). Le QCM est rédigé par un vrai modèle d'IA **à partir du texte réel des supports du cours** :
 
-Configuration (`backend/.env`) : `ANTHROPIC_API_KEY` (obligatoire), `QUIZ_MODEL` (défaut `claude-opus-5-5`),
-`QUIZ_DAILY_LIMIT` (défaut 10 générations par utilisateur et par jour). Sans clé, l'interface affiche
-« Générateur non configuré ».
+1. `quizzes/ai.py` extrait le texte des PDF page par page (pypdf), plus la description du cours et le
+   résumé du chapitre écrits par l'enseignant si les PDF sont trop courts ; le texte est découpé en extraits (`QUIZ_CHUNK_CHARS`).
+2. Chaque extrait est envoyé au modèle avec l'ordre de n'utiliser que ce texte ; la sortie est un JSON
+   contraint par schéma (`passage`, `page`, `notion`, `question`, `explanation`, `correct`, `wrong` : le texte des réponses,
+   jamais un numéro). Django mélange ensuite les propositions.
+3. Django valide chaque question : 4 propositions distinctes, nombre de bonnes réponses conforme au type
+   (unique / multiple), et **ancrage** : le passage cité doit se retrouver dans le texte du cours, sinon la
+   question est écartée. Avec Ollama, une **contre-vérification** (`QUIZ_VERIFY`) fait ensuite répondre le
+   modèle à la question sans lui montrer le corrigé : s'il trouve autre chose, la question est rejetée.
+   Cela réduit les erreurs sans les exclure. Si le cours est trop pauvre, la génération échoue avec un message clair au lieu
+   d'inventer ; s'il manque des questions, le QCM est prêt avec un avertissement.
+4. La génération tourne en tâche de fond (`quizzes/tasks.py`) : `POST` répond `202` et le front suit
+   `status` (`generating` → `ready` / `failed`) et `progress`.
+
+Bonnes réponses, explications, pages et passages ne sont renvoyés **qu'après soumission**. Le score
+n'est jamais une note officielle. Un mode **sans IA** (`engine: "free"`) reste disponible : banque de
+questions de l'enseignant + questions tirées du texte des PDF.
+
+### Fournisseur d'IA (variables de `backend/.env`)
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `QUIZ_AI_PROVIDER` | `ollama` | `ollama` (open source, gratuit) ou `anthropic` (Claude, payant) |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Serveur Ollama, local ou distant |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Modèle installé avec `ollama pull` (ex. `qwen2.5:7b` sur un serveur plus puissant) |
+| `OLLAMA_API_KEY` | vide | Jeton si le serveur distant est protégé (en-tête `Authorization: Bearer`) |
+| `OLLAMA_TIMEOUT` | `900` | Secondes maximum par appel au modèle |
+| `OLLAMA_NUM_CTX` | `8192` | Contexte demandé au modèle |
+| `QUIZ_BATCH_SIZE` / `QUIZ_CHUNK_CHARS` | `3` / `6000` | Questions par appel / taille d'un extrait |
+| `QUIZ_VERIFY` | `1` | Contre-vérification des réponses (`0` : plus rapide, moins fiable) |
+| `QUIZ_MAX_QUESTIONS` / `QUIZ_DAILY_LIMIT` | `30` / `10` | Maximum par QCM / générations IA par jour |
+| `ANTHROPIC_API_KEY`, `QUIZ_MODEL` | | Uniquement si `QUIZ_AI_PROVIDER=anthropic` |
+
+Démarrer l'IA en local (sans droits administrateur) :
+
+```bash
+# une seule fois : installer Ollama dans ~/.local/ollama, puis télécharger le modèle (~2 Go)
+mkdir -p ~/.local/ollama && curl -fsSL https://ollama.com/download/ollama-linux-amd64.tar.zst | zstd -d | tar -xf - -C ~/.local/ollama
+~/.local/ollama/bin/ollama serve &        # à laisser tourner pendant l'utilisation
+~/.local/ollama/bin/ollama pull qwen2.5:3b
+```
 
 | Méthode | Route | Rôle |
 |---|---|---|
-| GET | `/api/quizzes/` | Cours disponibles, historique, statistiques, `available` |
-| POST | `/api/quizzes/` | `{"course", "chapter"?, "difficulty": "easy\|medium\|hard", "count": 5\|10\|15}` |
-| GET / DELETE | `/api/quizzes/<id>/` | QCM (sans réponses tant qu'il n'est pas soumis) |
-| POST | `/api/quizzes/<id>/submit/` | `{"answers": [0-3 ou null, …]}` → score, corrigé et explications |
+| GET | `/api/quizzes/` | Cours disponibles, historique, statistiques, état du modèle (`ai`) |
+| POST | `/api/quizzes/` | `{"course", "chapter"?, "difficulty": "easy\|medium\|hard", "count": 3–30, "kind": "single\|multiple", "engine": "ai\|free"}` → `202` (IA) ou `201` (sans IA) |
+| GET / DELETE | `/api/quizzes/<id>/` | QCM : `status`, `progress`, questions sans réponses tant qu'il n'est pas soumis |
+| POST | `/api/quizzes/<id>/submit/` | `{"answers": [indice, [indices], ou null, …]}` → score, corrigé, explications, passages et points à réviser (`review`) |
+| GET / POST | `/api/quizzes/bank/?course=<id>` | Banque de questions du cours (enseignant du cours uniquement) |
+| PATCH / DELETE | `/api/quizzes/bank/<id>/` | Modifier / supprimer une question de la banque |
