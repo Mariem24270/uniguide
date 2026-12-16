@@ -20,20 +20,23 @@ const parse = (text) => {
 function HistoryDialog({ assessmentId, onClose }) {
   const { data, error, loading } = useApi(assessmentId ? `/teacher/assessments/${assessmentId}/history/` : null)
   return (
-    <Dialog open={Boolean(assessmentId)} onClose={onClose} title="Historique des notes" description="Chaque saisie et chaque modification est tracée." size="max-w-xl">
+    <Dialog open={Boolean(assessmentId)} onClose={onClose} icon={History} title="Historique des notes" description="Chaque saisie et chaque modification est tracée." size="sm:max-w-xl">
       {loading ? (
         <p className="text-sm">Chargement…</p>
       ) : error ? (
         <FormAlert>{error.message}</FormAlert>
       ) : data?.length ? (
-        <ul className="max-h-96 space-y-2 overflow-y-auto">
+        <ul className="-my-2 divide-y divide-line">
           {data.map((h, i) => (
-            <li key={i} className="rounded-xl bg-cream/70 px-4 py-2.5 text-sm ring-1 ring-line">
+            <li key={i} className="flex items-baseline justify-between gap-4 py-3 text-[14px]">
               <p>
-                <strong>{h.student}</strong> : {h.old_score == null ? 'saisie' : `${formatNumber(h.old_score)} →`}{' '}
-                <strong>{formatNumber(h.new_score)}</strong>
+                <span className="block font-medium text-ink">{h.student}</span>
+                <span className="text-[13px] text-muted">
+                  {h.old_score == null ? 'Note saisie : ' : `Note modifiée : ${formatNumber(h.old_score)} → `}
+                  <span className="tabular font-medium text-ink">{formatNumber(h.new_score)}</span>
+                </span>
               </p>
-              <p className="text-xs text-muted">
+              <p className="shrink-0 text-right text-[12.5px] text-subtle">
                 {h.modified_by ?? 'Inconnu'} · {formatRelative(h.modified_at)}
               </p>
             </li>

@@ -3,6 +3,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from academics.models import Institution, Program, Semester, Subject, TeachingAssignment
+from accounts.emails import confirm_email
 from accounts.models import InstitutionManager, Invitation, Teacher, User, hash_token
 
 
@@ -26,16 +27,20 @@ class InstitutionSignupTests(TestCase):
     def test_signup_creates_pending_institution_and_admin(self):
         res = APIClient().post('/api/auth/register-institution/', self.payload, format='json')
         self.assertEqual(res.status_code, 201)
-        self.assertEqual(res.data['user']['role'], 'admin')
-        self.assertEqual(res.data['user']['institution']['status'], 'pending')
+        user = User.objects.get(email=self.payload['email'])
+        self.assertEqual(user.role, 'admin')
+        self.assertEqual(user.institution_manager.institution.status, 'pending')
         # Invisible pour les étudiants tant qu'il n'est pas validé
         names = [i['name'] for i in APIClient().get('/api/academics/structure/').data]
         self.assertNotIn('Institut Nouveau', names)
 
     @override_settings(INSTITUTIONS_AUTO_APPROVE=True)
     def test_auto_approve_option(self):
-        res = APIClient().post('/api/auth/register-institution/', self.payload, format='json')
-        self.assertEqual(res.data['user']['institution']['status'], 'active')
+        APIClient().post('/api/auth/register-institution/', self.payload, format='json')
+        user = User.objects.get(email=self.payload['email'])
+        self.assertEqual(user.institution_manager.institution.status, 'pending')
+        confirm_email(user)
+        self.assertEqual(Institution.objects.get(name=self.payload['institution_name']).status, 'active')
 
     def test_pending_institution_cannot_invite(self):
         _, user = make_manager('attente', Institution.Status.PENDING)
@@ -76,13 +81,13 @@ class TeacherInvitationTests(TestCase):
         self.assertEqual(info.data['email'], 'awa@alpha.test')
         self.assertEqual(info.data['institution'], 'alpha')
         # Pas de connexion avant activation
-        self.assertEqual(anon.post('/api/auth/login/', {'email': 'awa@alpha.test', 'password': 'x'}).status_code, 400)
+        self.assertEqual(anon.post('/api/auth/login/', {'email': 'awa@alpha.test', 'password': 'x'}, format='json').status_code, 400)
 
-        res = anon.post(f'/api/auth/invitations/{token}/', {'password': 'Un-Mot-De-Passe-77'})
+        res = anon.post(f'/api/auth/invitations/{token}/', {'password': 'Un-Mot-De-Passe-77'}, format='json')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['user']['role'], 'teacher')
-        self.assertEqual(anon.post(f'/api/auth/invitations/{token}/', {'password': 'Autre-Passe-88'}).status_code, 404)
-        login = anon.post('/api/auth/login/', {'email': 'awa@alpha.test', 'password': 'Un-Mot-De-Passe-77'})
+        self.assertEqual(anon.post(f'/api/auth/invitations/{token}/', {'password': 'Autre-Passe-88'}, format='json').status_code, 404)
+        login = anon.post('/api/auth/login/', {'email': 'awa@alpha.test', 'password': 'Un-Mot-De-Passe-77'}, format='json')
         self.assertEqual(login.status_code, 200)
 
     def test_new_link_revokes_old_one(self):
@@ -95,10 +100,17 @@ class TeacherInvitationTests(TestCase):
     def test_disabled_teacher_cannot_log_in(self):
         res = self.invite()
         token = res.data['invite_url'].rsplit('/', 1)[1]
-        APIClient().post(f'/api/auth/invitations/{token}/', {'password': 'Un-Mot-De-Passe-77'})
+        APIClient().post(f'/api/auth/invitations/{token}/', {'password': 'Un-Mot-De-Passe-77'}, format='json')
         self.client.patch(f"/api/institution/teachers/{res.data['id']}/", {'is_active': False}, format='json')
-        login = APIClient().post('/api/auth/login/', {'email': 'awa@alpha.test', 'password': 'Un-Mot-De-Passe-77'})
+        login = APIClient().post('/api/auth/login/', {'email': 'awa@alpha.test', 'password': 'Un-Mot-De-Passe-77'}, format='json')
         self.assertEqual(login.status_code, 400)
+
+    def test_disabled_teacher_cannot_come_back_with_an_old_link(self):
+        res = self.invite()
+        token = res.data['invite_url'].rsplit('/', 1)[1]
+        self.client.patch(f"/api/institution/teachers/{res.data['id']}/", {'is_active': 'false'}, format='json')
+        res = APIClient().post(f'/api/auth/invitations/{token}/', {'password': 'Un-Mot-De-Passe-77'}, format='json')
+        self.assertEqual(res.status_code, 404)
 
     def test_admin_cannot_touch_another_institution(self):
         other_inst, _ = make_manager('beta')
@@ -186,8 +198,9 @@ class StudentEnrollmentTests(TestCase):
             'password': 'Un-Mot-De-Passe-77', 'program': self.prog.id, 'semester': self.s1.id, 'level': 'L1',
         }, format='json')
         self.assertEqual(res.status_code, 201)
-        self.assertEqual(res.data['user']['student']['enrollment_status'], 'pending')
         self.user = User.objects.get(email='ines@exemple.test')
+        self.assertEqual(self.user.student.enrollment_status, 'pending')
+        confirm_email(self.user)
         self.student_client = APIClient()
         self.student_client.force_authenticate(self.user)
         self.admin_client = APIClient()

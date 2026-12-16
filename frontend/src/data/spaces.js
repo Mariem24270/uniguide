@@ -4,7 +4,6 @@ import {
   ChartColumn,
   GraduationCap,
   LayoutDashboard,
-  ListChecks,
   Network,
   School,
   ShieldCheck,
@@ -33,7 +32,6 @@ export const spaces = {
     nav: [
       { label: 'Mes classes', to: '/enseignant', icon: School, ready: true, end: true },
       { label: 'Suivi des classes', to: '/enseignant/suivi', icon: ChartColumn, ready: true },
-      { label: 'QCM', to: '/enseignant/qcm', icon: ListChecks, ready: true },
     ],
     classes: true,
     account: [

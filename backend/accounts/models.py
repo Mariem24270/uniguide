@@ -35,6 +35,10 @@ class User(AbstractUser):
         'identifiant Google', max_length=255, unique=True, null=True, blank=True, editable=False
     )
 
+    # Faux seulement après une inscription libre, jusqu'au clic sur le lien reçu par e-mail. Les comptes créés
+    # par Google, par invitation ou en ligne de commande n'ont pas cette étape.
+    email_verified = models.BooleanField('adresse e-mail confirmée', default=True)
+
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username']
 
@@ -200,6 +204,7 @@ class Invitation(models.Model):
         return (
             cls.objects.select_related('user', 'institution')
             .filter(token_hash=hash_token(raw or ''), accepted_at__isnull=True, revoked=False,
+                    user__is_active=True,  # un compte désactivé ne se réactive pas avec un ancien lien
                     expires_at__gt=timezone.now())
             .first()
         )

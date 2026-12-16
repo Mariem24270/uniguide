@@ -78,7 +78,14 @@ function Sidebar({ data, active, onOpen, onChange }) {
   const confirm = useConfirm()
   const { toast } = useToast()
   const remove = async (c) => {
-    if (!(await confirm({ title: 'Supprimer cette conversation ?', confirmLabel: 'Supprimer', danger: true }))) return
+    const ok = await confirm({
+      title: 'Supprimer cette conversation ?',
+      item: { title: c.title },
+      description: 'Tes questions et les réponses de l’assistant seront effacées définitivement.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await apiFetch(`/coach/conversations/${c.id}/`, { method: 'DELETE' })
       if (String(c.id) === active) onOpen(null)

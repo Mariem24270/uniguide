@@ -18,9 +18,18 @@ export default function InstitutionCard({ institution: inst, onChanged }) {
 
   const setStatus = async (status) => {
     const verb = status === 'active' ? (inst.status === 'pending' ? 'Valider' : 'Réactiver') : 'Suspendre'
-    const warn =
-      status === 'suspended' ? '\nSes enseignants et son administrateur ne pourront plus utiliser leur espace.' : ''
-    if (!(await confirm(`${verb} « ${inst.name} » ?${warn}`))) return
+    const suspend = status === 'suspended'
+    const ok = await confirm({
+      title: `${verb} cet établissement ?`,
+      item: { title: inst.name },
+      description: suspend
+        ? 'Ses enseignants et son administrateur ne pourront plus utiliser leur espace. Vous pourrez le réactiver à tout moment.'
+        : 'Son administrateur et ses enseignants auront accès à leur espace.',
+      confirmLabel: verb,
+      icon: suspend ? Ban : CheckCircle2,
+      danger: suspend,
+    })
+    if (!ok) return
     setBusy(true)
     setError('')
     try {

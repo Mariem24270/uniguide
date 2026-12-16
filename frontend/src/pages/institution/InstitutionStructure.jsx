@@ -5,6 +5,7 @@ import Avatar from '../../components/app/Avatar'
 import Button from '../../components/app/AppButton'
 import ConfirmDialog from '../../components/app/ConfirmDialog'
 import Dialog from '../../components/app/Dialog'
+import DialogFooter from '../../components/app/DialogFooter'
 import { Badge, EmptyState, ErrorState, PageHeader, Skeleton } from '../../components/app/ui'
 import ActionMenu from '../../components/classroom/ActionMenu'
 import FormAlert from '../../components/forms/FormAlert'
@@ -62,6 +63,7 @@ function ProgramDialog({ program, open, onClose, onSaved }) {
     <Dialog
       open={open}
       onClose={onClose}
+      icon={GraduationCap}
       title={editing ? 'Renommer la filière' : 'Nouvelle filière'}
       description={editing ? undefined : 'Les semestres S1, S2… sont créés automatiquement.'}
     >
@@ -88,14 +90,14 @@ function ProgramDialog({ program, open, onClose, onSaved }) {
             {errors.semesters_count && <p className="mt-1.5 text-[12.5px] text-danger">{errors.semesters_count}</p>}
           </div>
         )}
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button variant="secondary" onClick={onClose}>
             Annuler
           </Button>
           <Button type="submit" loading={saving}>
             {editing ? 'Enregistrer' : 'Créer la filière'}
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </Dialog>
   )
@@ -141,6 +143,7 @@ function SubjectDialog({ target, program, onClose, onSaved }) {
     <Dialog
       open={Boolean(target)}
       onClose={onClose}
+      icon={BookOpen}
       title={editing ? 'Modifier la matière' : 'Nouvelle matière'}
       description={`${program.name}${target?.semester ? ` · ${target.semester.name}` : ''}${editing ? ` · ${target.subject.semester_name}` : ''}`}
     >
@@ -170,14 +173,14 @@ function SubjectDialog({ target, program, onClose, onSaved }) {
           />
         </div>
         <p className="text-[12.5px] text-muted">Le coefficient pondère la matière dans la moyenne générale des étudiants.</p>
-        <div className="flex justify-end gap-2 pt-1">
+        <DialogFooter>
           <Button variant="secondary" onClick={onClose}>
             Annuler
           </Button>
           <Button type="submit" loading={saving}>
             {editing ? 'Enregistrer' : 'Ajouter la matière'}
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </Dialog>
   )
@@ -211,7 +214,7 @@ function TeachersDialog({ subject, onClose, onChanged }) {
   }
 
   return (
-    <Dialog open={Boolean(subject)} onClose={onClose} title="Enseignants de la matière" description={subject ? `${subject.name} · ${subject.semester_name} · année en cours` : ''}>
+    <Dialog open={Boolean(subject)} onClose={onClose} icon={Users} title="Enseignants de la matière" description={subject ? `${subject.name} · ${subject.semester_name} · année en cours` : ''}>
       <FormAlert>{error}</FormAlert>
       {teachers.loading ? (
         <div className="space-y-2">
@@ -225,7 +228,7 @@ function TeachersDialog({ subject, onClose, onChanged }) {
           Invitez d’abord vos enseignants depuis la page Enseignants.
         </EmptyState>
       ) : (
-        <ul className="-mx-1 max-h-[22rem] space-y-0.5 overflow-y-auto">
+        <ul className="-mx-2 space-y-0.5">
           {teachers.data?.map((t) => {
             const on = assigned.has(t.id)
             const name = `${t.first_name} ${t.last_name}`.trim() || t.email
@@ -258,11 +261,9 @@ function TeachersDialog({ subject, onClose, onChanged }) {
           })}
         </ul>
       )}
-      <div className="mt-4 flex justify-end">
-        <Button variant="secondary" onClick={onClose}>
-          Terminé
-        </Button>
-      </div>
+      <DialogFooter note="Les changements sont enregistrés tout de suite.">
+        <Button onClick={onClose}>Terminé</Button>
+      </DialogFooter>
     </Dialog>
   )
 }
@@ -717,7 +718,8 @@ function StructureContent() {
         busy={deleting}
         danger
         confirmLabel="Supprimer"
-        title={confirm?.kind === 'program' ? `Supprimer la filière « ${confirm.item.name} » ?` : `Supprimer « ${confirm?.item.name} » ?`}
+        title={confirm?.kind === 'program' ? 'Supprimer cette filière ?' : 'Supprimer cette matière ?'}
+        item={confirm && { title: confirm.item.name }}
       >
         {confirm?.kind === 'program'
           ? 'Possible uniquement si la filière ne contient ni matière ni étudiant. Ses semestres seront supprimés.'

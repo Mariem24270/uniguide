@@ -1,11 +1,11 @@
 """
-QCM d'entraînement : un étudiant (inscription validée) sur les cours publiés de son semestre,
-un enseignant sur ses propres cours. Chacun ne voit que ses QCM.
+QCM d'entraînement, réservés à l'étudiant (inscription validée), sur les cours publiés de son semestre.
+Chacun ne voit que ses QCM.
 
 Deux moteurs :
 - « ai » : un vrai modèle d'IA (Ollama/Qwen open source, ou Claude) lit le texte du cours et rédige
   les questions ; la génération tourne en tâche de fond et le navigateur suit l'avancement ;
-- « free » : sans IA, banque de questions de l'enseignant + questions tirées du texte des PDF.
+- « free » : sans IA, questions de la banque (si elle existe) + questions tirées du texte des PDF.
 """
 
 import random
@@ -38,11 +38,6 @@ def allowed_courses(user):
         student = getattr(user, 'student', None)
         if student and student.is_enrolled:
             return Course.objects.filter(subject__semester_id=student.semester_id, is_published=True)
-    if user.role == User.Role.TEACHER:
-        teacher = getattr(user, 'teacher', None)
-        if teacher and teacher.institution.is_active:
-            from teacher.permissions import assigned_subjects
-            return Course.objects.filter(subject__in=assigned_subjects(teacher))
     return None
 
 
@@ -59,7 +54,7 @@ class GenerateSerializer(serializers.Serializer):
     difficulty = serializers.ChoiceField(choices=Quiz.Difficulty.choices, default=Quiz.Difficulty.MEDIUM)
     count = serializers.IntegerField(min_value=3, default=10)
     kind = serializers.ChoiceField(choices=Quiz.Kind.choices, default=Quiz.Kind.SINGLE)
-    # ai = modèle d'IA configuré (QUIZ_AI_PROVIDER) ; free = banque de l'enseignant + texte des PDF, sans IA.
+    # ai = modèle d'IA configuré (QUIZ_AI_PROVIDER) ; free = texte des PDF, sans IA.
     engine = serializers.ChoiceField(choices=['ai', 'free'], required=False)
 
     def validate_count(self, value):
@@ -98,17 +93,26 @@ def expire_if_stale(quiz):
     return quiz
 
 
+def answered_count(quiz):
+    """Questions déjà répondues dans un QCM pas encore soumis (0 sinon)."""
+    return 0 if quiz.submitted_at else sum(bool(a) for a in quiz.answers or [])
+
+
 def quiz_summary(quiz):
     return {
         'id': quiz.id,
         'title': quiz.title,
-        'course': {'id': quiz.course_id, 'title': quiz.course.title, 'subject': quiz.course.subject.name},
+        'course': {'id': quiz.course_id, 'title': quiz.course.title, 'subject': quiz.course.subject.name,
+                   'subject_id': quiz.course.subject_id},
         'chapter': {'id': quiz.chapter_id, 'title': quiz.chapter.title} if quiz.chapter_id else None,
         'difficulty': quiz.difficulty,
         'difficulty_label': quiz.get_difficulty_display(),
         'kind': quiz.kind,
         'kind_label': quiz.get_kind_display(),
         'status': quiz.status,
+        'engine': 'free' if quiz.model == FREE_ENGINE else 'ai',
+        'answered': answered_count(quiz),
+        'is_retake': quiz.is_retake,
         'requested': quiz.requested or quiz.total,
         'progress': len(quiz.questions),
         'error': quiz.error,
@@ -145,6 +149,8 @@ def quiz_detail(quiz):
                 if q.get('page') and where not in entry['pages']:
                     entry['pages'].append(where)
         data['questions'].append(item)
+    if not done:
+        data['draft'] = quiz.answers or []  # ses propres réponses, jamais le corrigé
     if done:
         data['review'] = list(review.values())
     return data
@@ -153,7 +159,7 @@ def quiz_detail(quiz):
 def generations_today(user):
     """Seules les générations par IA sont limitées par jour."""
     return (Quiz.objects.filter(owner=user, created_at__gte=timezone.now() - timedelta(days=1))
-            .exclude(model=FREE_ENGINE).count())
+            .exclude(model=FREE_ENGINE).exclude(is_retake=True).count())
 
 
 def free_quiz(*, course, chapter, documents, difficulty, count):
@@ -174,8 +180,8 @@ def free_quiz(*, course, chapter, documents, difficulty, count):
     questions = picked + generated
     if len(questions) < 3:
         raise GenerationError(
-            problem or 'Pas assez de contenu pour un QCM gratuit : ajoute des PDF au cours, '
-            'ou demande à l’enseignant de remplir la banque de questions.', 422)
+            problem or 'Pas assez de contenu pour un QCM gratuit : le cours doit '
+            'contenir des PDF dont le texte est lisible.', 422)
     random.shuffle(questions)
     return questions
 
@@ -203,7 +209,8 @@ class QuizListView(APIView):
             'daily_limit': settings.QUIZ_DAILY_LIMIT,
             'courses': [
                 {
-                    'id': c.id, 'title': c.title, 'subject': c.subject.name, 'documents': c.docs, 'bank': c.bank,
+                    'id': c.id, 'title': c.title, 'subject': c.subject.name, 'subject_id': c.subject_id,
+                    'documents': c.docs, 'bank': c.bank,
                     'chapters': [{'id': ch.id, 'title': ch.title, 'order': ch.order_number, 'documents': ch.docs,
                                   'bank': ch.bank} for ch in c.chapters.all()],
                 }
@@ -211,6 +218,10 @@ class QuizListView(APIView):
             ],
             'quizzes': [quiz_summary(q) for q in quizzes],
             'stats': {
+                'answered': sum(q.total for q in done),
+                # Derniers résultats, du plus ancien au plus récent.
+                'recent': [{'id': q.id, 'title': q.title, 'percent': round(q.score / q.total * 100)}
+                           for q in sorted(done, key=lambda q: q.submitted_at)[-8:]],
                 'completed': len(done),
                 'average': round(sum(q.score / q.total for q in done) / len(done) * 100) if done else None,
             },
@@ -282,6 +293,50 @@ class QuizDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class OwnQuizAction(QuizDetailView):
+    """Action POST/PUT sur un de ses QCM (ni lecture ni suppression à cette adresse)."""
+
+    get = delete = None
+    http_method_names = ['post', 'put', 'options']
+
+
+class QuizDraftView(OwnQuizAction):
+    """PUT : enregistre les réponses en cours, pour reprendre le QCM plus tard."""
+
+    def put(self, request, pk):
+        quiz = self.get_quiz(request, pk)
+        data = SubmitSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        answers = [a or [] for a in data.validated_data['answers']][:quiz.total]
+        # Filtre au moment de l'écriture : un enregistrement tardif n'écrase jamais un QCM déjà corrigé.
+        saved = Quiz.objects.filter(pk=quiz.pk, status=Quiz.Status.READY, submitted_at__isnull=True).update(
+            answers=answers, updated_at=timezone.now())
+        if not saved:
+            return Response({'detail': 'Ce QCM n’est plus modifiable.'}, status=status.HTTP_409_CONFLICT)
+        return Response({'answered': sum(bool(a) for a in answers)})
+
+
+class QuizRetakeView(OwnQuizAction):
+    """POST : recommence un QCM corrigé. C'est une copie mélangée : l'ancien résultat reste dans l'historique."""
+
+    def post(self, request, pk):
+        quiz = self.get_quiz(request, pk)
+        if quiz.submitted_at is None:
+            return Response({'detail': 'Termine d’abord ce QCM avant de le recommencer.'},
+                            status=status.HTTP_409_CONFLICT)
+        questions = []
+        for q in random.sample(quiz.questions, len(quiz.questions)):
+            order = random.sample(range(len(q['choices'])), len(q['choices']))
+            copy = {k: v for k, v in q.items() if k != 'answer'}
+            questions.append({**copy, 'choices': [q['choices'][i] for i in order],
+                              'answers': sorted(order.index(a) for a in correct_set(q))})
+        new = Quiz.objects.create(
+            owner=quiz.owner, course=quiz.course, chapter=quiz.chapter, difficulty=quiz.difficulty, kind=quiz.kind,
+            title=quiz.title, questions=questions, sources=quiz.sources, model=quiz.model, requested=quiz.total,
+            status=Quiz.Status.READY, is_retake=True)
+        return Response(quiz_detail(new), status=status.HTTP_201_CREATED)
+
+
 class QuizSubmitView(QuizDetailView):
     def post(self, request, pk):
         quiz = self.get_quiz(request, pk)
@@ -298,89 +353,3 @@ class QuizSubmitView(QuizDetailView):
         quiz.submitted_at = timezone.now()
         quiz.save(update_fields=['answers', 'score', 'submitted_at'])
         return Response(quiz_detail(quiz))
-
-
-# ------------------------------------------------------------------ Banque de questions (enseignant)
-
-class BankQuestionSerializer(serializers.ModelSerializer):
-    chapter_title = serializers.CharField(source='chapter.title', read_only=True, default=None)
-
-    class Meta:
-        model = BankQuestion
-        fields = ['id', 'course', 'chapter', 'chapter_title', 'question', 'choices', 'answer', 'explanation',
-                  'notion', 'created_at']
-        read_only_fields = ['course', 'created_at']
-
-    def validate_choices(self, value):
-        choices = [str(c).strip() for c in value if str(c).strip()]
-        if not 2 <= len(choices) <= 4:
-            raise serializers.ValidationError('Donne entre 2 et 4 propositions.')
-        if len({c.lower() for c in choices}) != len(choices):
-            raise serializers.ValidationError('Les propositions doivent être différentes.')
-        return choices
-
-    def validate(self, attrs):
-        choices = attrs.get('choices', getattr(self.instance, 'choices', []))
-        answer = attrs.get('answer', getattr(self.instance, 'answer', None))
-        if answer is None or not 0 <= answer < len(choices):
-            raise serializers.ValidationError({'answer': 'Indique laquelle des propositions est la bonne.'})
-        chapter = attrs.get('chapter')
-        course = self.context['course']
-        if chapter and chapter.course_id != course.id:
-            raise serializers.ValidationError({'chapter': 'Ce chapitre n’appartient pas à ce cours.'})
-        return attrs
-
-
-def teacher_course(request, course_id):
-    if request.user.role != User.Role.TEACHER:
-        return None
-    courses = allowed_courses(request.user)
-    return get_object_or_404(courses, pk=course_id) if courses is not None else None
-
-
-class BankListView(APIView):
-    """GET/POST /api/quizzes/bank/?course=<id> — l'enseignant gère les questions de ses cours."""
-
-    permission_classes = [IsAuthenticated]
-
-    def course(self, request):
-        course_id = request.query_params.get('course') or request.data.get('course')
-        if not str(course_id or '').isdigit():
-            raise serializers.ValidationError({'course': 'Cours manquant.'})
-        course = teacher_course(request, int(course_id))
-        if course is None:
-            self.permission_denied(request, message='Seul l’enseignant du cours gère sa banque de questions.')
-        return course
-
-    def get(self, request):
-        course = self.course(request)
-        qs = BankQuestion.objects.filter(course=course).select_related('chapter')
-        return Response(BankQuestionSerializer(qs, many=True).data)
-
-    def post(self, request):
-        course = self.course(request)
-        ser = BankQuestionSerializer(data=request.data, context={'course': course})
-        ser.is_valid(raise_exception=True)
-        ser.save(course=course, author=request.user)
-        return Response(ser.data, status=status.HTTP_201_CREATED)
-
-
-class BankDetailView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def get_object(self, request, pk):
-        question = get_object_or_404(BankQuestion.objects.select_related('course', 'chapter'), pk=pk)
-        if teacher_course(request, question.course_id) is None:
-            self.permission_denied(request)
-        return question
-
-    def patch(self, request, pk):
-        question = self.get_object(request, pk)
-        ser = BankQuestionSerializer(question, data=request.data, partial=True, context={'course': question.course})
-        ser.is_valid(raise_exception=True)
-        ser.save()
-        return Response(ser.data)
-
-    def delete(self, request, pk):
-        self.get_object(request, pk).delete()
-        return Response(status=status.HTTP_204_NO_CONTENT)

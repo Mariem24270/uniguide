@@ -11,6 +11,9 @@ import RequireProfile from './components/student/RequireProfile'
 const Home = lazy(() => import('./pages/Home'))
 const Login = lazy(() => import('./pages/Login'))
 const Register = lazy(() => import('./pages/Register'))
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'))
+const ResetPassword = lazy(() => import('./pages/ResetPassword'))
+const VerifyEmail = lazy(() => import('./pages/VerifyEmail'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 const AppLayout = lazy(() => import('./components/app/AppLayout'))
 const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard'))
@@ -22,7 +25,6 @@ const Planning = lazy(() => import('./pages/student/Planning'))
 const Progress = lazy(() => import('./pages/student/Progress'))
 const QuizHome = lazy(() => import('./pages/quiz/QuizHome'))
 const QuizPlayer = lazy(() => import('./pages/quiz/QuizPlayer'))
-const QuestionBank = lazy(() => import('./pages/quiz/QuestionBank'))
 const Notifications = lazy(() => import('./pages/student/Notifications'))
 const Profile = lazy(() => import('./pages/student/Profile'))
 const RegisterInstitution = lazy(() => import('./pages/RegisterInstitution'))
@@ -55,6 +57,9 @@ export default function App() {
               <Route path="/connexion" element={<GuestOnly><Login /></GuestOnly>} />
               <Route path="/inscription" element={<GuestOnly><Register /></GuestOnly>} />
               <Route path="/etablissement/inscription" element={<GuestOnly><RegisterInstitution /></GuestOnly>} />
+              <Route path="/mot-de-passe-oublie" element={<GuestOnly><ForgotPassword /></GuestOnly>} />
+              <Route path="/nouveau-mot-de-passe" element={<ResetPassword />} />
+              <Route path="/verification" element={<VerifyEmail />} />
               <Route path="/invitation/:token" element={<AcceptInvitation />} />
 
               <Route path="/etudiant" element={<RequireAuth roles={['student']}><AppLayout space="student" /></RequireAuth>}>
@@ -67,7 +72,7 @@ export default function App() {
                 <Route path="diagnostic" element={<Diagnosis />} />
                 <Route path="qcm" element={<RequireProfile title="QCM"><QuizHome /></RequireProfile>} />
                 <Route path="assistant" element={<RequireProfile title="Assistant IA"><Assistant /></RequireProfile>} />
-                <Route path="planning" element={<RequireProfile title="Planning"><Planning /></RequireProfile>} />
+                <Route path="planning" element={<RequireProfile title="Emploi du temps"><Planning /></RequireProfile>} />
                 <Route path="progression" element={<RequireProfile title="Progression"><Progress /></RequireProfile>} />
                 <Route path="qcm/:id" element={<RequireProfile title="QCM"><QuizPlayer /></RequireProfile>} />
                 <Route path="notifications" element={<Notifications />} />
@@ -78,9 +83,6 @@ export default function App() {
                 <Route index element={<ClassesHome />} />
                 <Route path="classes/:id" element={<ClassPage />} />
                 <Route path="suivi" element={<TeacherDashboard />} />
-                <Route path="qcm" element={<QuizHome />} />
-                <Route path="qcm/banque" element={<QuestionBank />} />
-                <Route path="qcm/:id" element={<QuizPlayer />} />
                 <Route path="notifications" element={<Notifications />} />
                 <Route path="matieres" element={<Navigate to="/enseignant" replace />} />
                 <Route path="matieres/:id" element={<RedirectToClass />} />

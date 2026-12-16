@@ -40,7 +40,9 @@ class Quiz(models.Model):
     sources = models.JSONField('documents utilisés', default=list)
     model = models.CharField('modèle', max_length=60, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Avant la soumission : réponses enregistrées au fil de l'eau (QCM « en cours »). Après : réponses corrigées.
     answers = models.JSONField(null=True, blank=True)
+    is_retake = models.BooleanField('recommencé', default=False, help_text='Copie d’un QCM déjà généré.')
     score = models.PositiveSmallIntegerField(null=True, blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
 

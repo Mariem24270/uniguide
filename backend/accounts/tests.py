@@ -1,12 +1,21 @@
+import os
+import re
+import subprocess
+import sys
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.conf import settings
+from django.core import mail
+from django.core.cache import cache
+from django.test import Client as DjangoClient
+from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
 
 from academics.models import Institution, Program, Semester
+from notifications.models import Notification
 
 from .google import GoogleAuthError, verify_id_token
-from .models import Student, User
+from .models import InstitutionManager, Student, User
 
 GOOGLE_SETTINGS = {'GOOGLE_CLIENT_ID': 'test-client.apps.googleusercontent.com', 'GOOGLE_CLIENT_SECRET': 'secret'}
 GOOGLE_INFO = {
@@ -45,19 +54,25 @@ class AcademicFixtureMixin:
         payload.update(overrides)
         return payload
 
+    def register_verified(self):
+        self.client.post('/api/auth/register/', self.register_payload(), format='json')
+        User.objects.filter(email='moussa@example.com').update(email_verified=True)
+        return self.client.post('/api/auth/login/', {'email': 'moussa@example.com', 'password': 'Revision-2026!'},
+                                format='json')
+
 
 class RegisterLoginTests(AcademicFixtureMixin, TestCase):
-    def test_register_creates_student_and_returns_tokens(self):
+    def test_register_creates_student_without_opening_a_session(self):
         response = self.client.post('/api/auth/register/', self.register_payload(email='Moussa@Example.com'), format='json')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertIn('access', response.data)
-        self.assertIn('refresh', response.data)
+        self.assertNotIn('access', response.data)
+        self.assertNotIn('uniguide_refresh', response.cookies)
         user = User.objects.get(email='moussa@example.com')
         self.assertEqual(user.role, User.Role.STUDENT)
         self.assertTrue(user.student.is_profile_complete)
 
     def test_register_rejects_duplicate_email(self):
-        self.client.post('/api/auth/register/', self.register_payload(), format='json')
+        self.register_verified()
         response = self.client.post('/api/auth/register/', self.register_payload(email='MOUSSA@example.com'), format='json')
         self.assertEqual(response.status_code, 400)
         self.assertIn('email', response.data)
@@ -75,7 +90,7 @@ class RegisterLoginTests(AcademicFixtureMixin, TestCase):
         self.assertIn('password', response.data)
 
     def test_login_success_and_failure(self):
-        self.client.post('/api/auth/register/', self.register_payload(), format='json')
+        self.register_verified()
         ok = self.client.post('/api/auth/login/', {'email': 'MOUSSA@example.com', 'password': 'Revision-2026!'}, format='json')
         self.assertEqual(ok.status_code, 200, ok.data)
         bad = self.client.post('/api/auth/login/', {'email': 'moussa@example.com', 'password': 'mauvais'}, format='json')
@@ -85,7 +100,7 @@ class RegisterLoginTests(AcademicFixtureMixin, TestCase):
         self.assertEqual(self.client.get('/api/auth/me/').status_code, 401)
 
     def test_me_returns_profile_with_token(self):
-        tokens = self.client.post('/api/auth/register/', self.register_payload(), format='json').data
+        tokens = self.register_verified().data
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
         response = self.client.get('/api/auth/me/')
         self.assertEqual(response.status_code, 200)
@@ -131,7 +146,8 @@ class GoogleAuthTests(AcademicFixtureMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         user = User.objects.get(email='moussa@example.com')
         self.assertEqual(user.google_sub, '1234567890')
-        self.assertTrue(user.has_usable_password())  # le mot de passe reste valable
+        # L'adresse n'avait jamais été vérifiée : le mot de passe a pu être choisi par un usurpateur.
+        self.assertFalse(user.has_usable_password())
         self.assertEqual(Student.objects.filter(user=user).count(), 1)
 
     @patch('accounts.views.verify_id_token', side_effect=GoogleAuthError('Jeton Google invalide.'))
@@ -191,3 +207,226 @@ class VerifyIdTokenTests(TestCase):
         verify.return_value = {**GOOGLE_INFO, 'iss': 'https://evil.example.com'}
         with self.assertRaises(GoogleAuthError):
             verify_id_token('token')
+
+
+class SessionSecurityTests(AcademicFixtureMixin, TestCase):
+    PASSWORD = 'Revision-2026!'
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.register_verified()
+        self.user = User.objects.get(email='moussa@example.com')
+
+    def login(self, password=PASSWORD, email='moussa@example.com', **extra):
+        return APIClient().post('/api/auth/login/', {'email': email, 'password': password}, format='json', **extra)
+
+    def renew(self, raw):
+        client = APIClient()
+        client.cookies['uniguide_refresh'] = raw
+        return client.post('/api/auth/session/', **AJAX)
+
+    def test_refresh_token_is_only_in_a_protected_cookie(self):
+        res = self.login()
+        self.assertNotIn('refresh', res.data)
+        cookie = res.cookies['uniguide_refresh']
+        self.assertTrue(cookie['httponly'])
+        self.assertEqual(cookie['samesite'], 'Strict')
+        self.assertEqual(cookie['path'], '/api/auth/')
+        self.assertEqual(res['Cache-Control'], 'private, no-store')
+
+    def test_refresh_rotates_and_old_token_is_refused(self):
+        old = self.login().cookies['uniguide_refresh'].value
+        res = self.renew(old)
+        self.assertEqual(res.status_code, 200)
+        self.assertNotEqual(res.cookies['uniguide_refresh'].value, old)
+        self.assertEqual(self.renew(old).status_code, 401)
+
+    def test_refresh_requires_the_ajax_header(self):
+        self.assertEqual(self.client.post('/api/auth/session/').status_code, 400)
+        self.assertEqual(self.client.delete('/api/auth/session/').status_code, 400)
+
+    def test_logout_revokes_the_session_on_the_server(self):
+        raw = self.client.cookies['uniguide_refresh'].value
+        self.assertEqual(self.client.delete('/api/auth/session/', **AJAX).status_code, 204)
+        self.assertEqual(self.renew(raw).status_code, 401)
+
+    def test_invalid_or_missing_cookie(self):
+        self.assertEqual(self.renew('n-importe-quoi').status_code, 401)
+        self.assertEqual(APIClient().post('/api/auth/session/', **AJAX).status_code, 401)
+
+    def test_disabled_account_cannot_refresh(self):
+        raw = self.login().cookies['uniguide_refresh'].value
+        User.objects.filter(pk=self.user.pk).update(is_active=False)
+        self.assertEqual(self.renew(raw).status_code, 401)
+
+    def test_password_change_closes_every_other_session(self):
+        other = self.login()
+        mine = APIClient()
+        mine.credentials(HTTP_AUTHORIZATION=f"Bearer {self.login().data['access']}")
+        bad = mine.post('/api/auth/password/', {'current': 'faux', 'password': 'Nouveau-Passe-77'}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        weak = mine.post('/api/auth/password/', {'current': self.PASSWORD, 'password': '12345678'}, format='json')
+        self.assertEqual(weak.status_code, 400)
+        ok = mine.post('/api/auth/password/', {'current': self.PASSWORD, 'password': 'Nouveau-Passe-77'}, format='json')
+        self.assertEqual(ok.status_code, 200, ok.data)
+
+        stolen = APIClient()
+        stolen.credentials(HTTP_AUTHORIZATION=f"Bearer {other.data['access']}")
+        self.assertEqual(stolen.get('/api/auth/me/').status_code, 401)
+        self.assertEqual(self.renew(other.cookies['uniguide_refresh'].value).status_code, 401)
+        self.assertEqual(self.renew(ok.cookies['uniguide_refresh'].value).status_code, 200)
+
+    def test_login_is_locked_after_five_failures(self):
+        for _ in range(5):
+            self.assertEqual(self.login('mauvais').status_code, 400)
+        self.assertEqual(self.login().status_code, 429)  # même avec le bon mot de passe
+        self.assertEqual(self.login(email='MOUSSA@example.com').status_code, 429)
+        # Les autres comptes et les autres adresses ne sont pas touchés.
+        self.assertEqual(self.login(email='autre@example.com').status_code, 400)
+        self.assertEqual(self.login(REMOTE_ADDR='10.0.0.9').status_code, 200)
+
+    def test_forged_ip_header_does_not_bypass_the_lock(self):
+        for i in range(5):
+            self.login('mauvais', HTTP_X_FORWARDED_FOR=f'1.2.3.{i}')
+        self.assertEqual(self.login(HTTP_X_FORWARDED_FOR='9.9.9.9').status_code, 429)
+
+    def test_admin_login_is_locked_too(self):
+        User.objects.create_superuser(username='chef', email='chef@example.com', password=self.PASSWORD)
+        admin = DjangoClient()
+        url = '/admin/login/'
+        for _ in range(5):
+            admin.post(url, {'username': 'chef@example.com', 'password': 'mauvais'})
+        admin.post(url, {'username': 'chef@example.com', 'password': self.PASSWORD})
+        self.assertNotIn('_auth_user_id', admin.session)
+        cache.clear()
+        admin.post(url, {'username': 'chef@example.com', 'password': self.PASSWORD})
+        self.assertIn('_auth_user_id', admin.session)
+
+    def test_cross_site_form_login_is_refused(self):
+        res = self.client.post('/api/auth/login/', {'email': 'moussa@example.com', 'password': self.PASSWORD},
+                               format='multipart')
+        self.assertEqual(res.status_code, 415)
+
+
+class EmailFlowTests(AcademicFixtureMixin, TestCase):
+    PASSWORD = 'Revision-2026!'
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.manager = User.objects.create_user(username='m', email='m@example.com', password=None, role='admin')
+        InstitutionManager.objects.create(user=self.manager, institution=self.program.institution)
+
+    def post(self, path, **data):
+        return self.client.post(f'/api/auth/{path}/', data, format='json')
+
+    def register(self, **extra):
+        return self.post('register', **self.register_payload(**extra))
+
+    def login(self, password=PASSWORD):
+        return self.post('login', email='moussa@example.com', password=password)
+
+    def last_token(self):
+        return re.search(r'#(\S+)', mail.outbox[-1].body).group(1)
+
+    def test_account_works_only_after_the_email_is_confirmed(self):
+        self.assertEqual(self.register().status_code, 201)
+        self.assertEqual(mail.outbox[0].to, ['moussa@example.com'])
+        refused = self.login()
+        self.assertEqual((refused.status_code, refused.data['code']), (403, 'email_unverified'))
+        # L'établissement ne voit pas une inscription non confirmée.
+        admin = APIClient()
+        admin.force_authenticate(self.manager)
+        self.assertEqual(admin.get('/api/institution/students/').data, [])
+        self.assertEqual(Notification.objects.count(), 0)
+
+        self.assertEqual(self.post('email/verify', token=self.last_token()).status_code, 200)
+        self.assertEqual(self.login().status_code, 200)
+        self.assertEqual(len(admin.get('/api/institution/students/').data), 1)
+        self.post('email/verify', token=self.last_token())  # second clic : sans effet
+        self.assertEqual(Notification.objects.filter(user=self.manager).count(), 1)
+
+    def test_wrong_password_does_not_reveal_that_the_email_is_unconfirmed(self):
+        self.register()
+        self.assertEqual(self.login('mauvais').status_code, 400)
+
+    def test_forged_or_expired_link(self):
+        self.register()
+        token = self.last_token()
+        self.assertEqual(self.post('email/verify', token=token + 'x').status_code, 400)
+        self.assertEqual(self.post('email/verify').status_code, 400)
+        with patch('accounts.emails.VERIFY_MAX_AGE', -1):
+            self.assertEqual(self.post('email/verify', token=token).status_code, 400)
+
+    def test_unconfirmed_registration_does_not_reserve_the_address(self):
+        self.register()
+        old = self.last_token()
+        self.assertEqual(self.register(password='Autre-Passe-2026!').status_code, 201)
+        self.assertEqual(User.objects.filter(email='moussa@example.com').count(), 1)
+        self.assertEqual(self.post('email/verify', token=old).status_code, 400)
+        self.post('email/verify', token=self.last_token())
+        self.assertEqual(self.login('Autre-Passe-2026!').status_code, 200)
+
+    def test_resend(self):
+        self.register()
+        self.assertEqual(self.post('email/resend', email='moussa@example.com').status_code, 200)
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_forgotten_password(self):
+        session = self.register_verified()
+        mail.outbox.clear()
+        self.assertEqual(self.post('password/forgot', email='MOUSSA@example.com').status_code, 200)
+        token = self.last_token()
+        self.assertEqual(self.post('password/reset', token=token, password='12345678').status_code, 400)
+        for _ in range(5):
+            self.login('mauvais')
+        self.assertEqual(self.post('password/reset', token=token, password='Tout-Nouveau-88').status_code, 200)
+        self.assertEqual(self.post('password/reset', token=token, password='Encore-Un-99!').status_code, 400)
+        self.assertEqual(self.login().status_code, 400)
+        self.assertEqual(self.login('Tout-Nouveau-88').status_code, 200)
+        stolen = APIClient()
+        stolen.credentials(HTTP_AUTHORIZATION=f"Bearer {session.data['access']}")
+        self.assertEqual(stolen.get('/api/auth/me/').status_code, 401)
+
+    def test_reset_link_expires(self):
+        self.register_verified()
+        self.post('password/forgot', email='moussa@example.com')
+        with override_settings(PASSWORD_RESET_TIMEOUT=-1):
+            res = self.post('password/reset', token=self.last_token(), password='Tout-Nouveau-88')
+        self.assertEqual(res.status_code, 400)
+        for bad in ('', 'x', 'MQ.x', '%%%.abc'):
+            self.assertEqual(self.post('password/reset', token=bad, password='Tout-Nouveau-88').status_code, 400)
+
+    def test_forgot_never_reveals_accounts_and_is_limited(self):
+        self.register_verified()
+        mail.outbox.clear()
+        unknown = self.post('password/forgot', email='inconnu@example.com')
+        self.assertEqual(len(mail.outbox), 0)
+        answers = [self.post('password/forgot', email='moussa@example.com') for _ in range(5)]
+        self.assertTrue(all((r.status_code, r.data) == (unknown.status_code, unknown.data) for r in answers))
+        self.assertEqual(len(mail.outbox), 3)
+
+
+class ProductionSettingsTests(SimpleTestCase):
+    """La production refuse de démarrer avec une configuration dangereuse."""
+
+    GOOD = {
+        'DJANGO_DEBUG': 'false', 'DJANGO_SECRET_KEY': 'k3-Zp9_qLw7Xv2Tn5' * 4, 'DJANGO_ALLOWED_HOSTS': 'uniguide.example',
+        'FRONTEND_URL': 'https://uniguide.example', 'POSTGRES_DB': 'x', 'EMAIL_HOST': 'smtp.example',
+    }
+
+    def check(self, **env):
+        return subprocess.run(
+            [sys.executable, 'manage.py', 'check', '--deploy', '--fail-level', 'WARNING'],
+            cwd=settings.BASE_DIR, env={**os.environ, **self.GOOD, **env}, capture_output=True, text=True)
+
+    def test_good_configuration_has_no_warning(self):
+        res = self.check()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_dangerous_configurations_are_refused(self):
+        for bad in ({'DJANGO_SECRET_KEY': 'change-me'}, {'DJANGO_ALLOWED_HOSTS': '*'}, {'DJANGO_ALLOWED_HOSTS': ''},
+                    {'FRONTEND_URL': 'http://uniguide.example'}, {'POSTGRES_DB': ''}, {'EMAIL_HOST': ''}):
+            with self.subTest(bad):
+                self.assertNotEqual(self.check(**bad).returncode, 0)

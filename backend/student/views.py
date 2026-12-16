@@ -11,6 +11,7 @@ from courses.models import Course, CourseDocument
 from notifications.models import Notification
 
 from .diagnosis import diagnose
+from .insights import enrich
 from .permissions import HasCompleteProfile, IsStudent
 from .serializers import (
     CourseDetailSerializer,
@@ -168,4 +169,5 @@ class DiagnosisView(APIView):
     permission_classes = [HasCompleteProfile]
 
     def get(self, request):
-        return Response(diagnose(request.user.student))
+        student = request.user.student
+        return Response(enrich(student, diagnose(student)))

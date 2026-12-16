@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router'
 import Avatar from '../../components/app/Avatar'
 import Button from '../../components/app/AppButton'
 import Dialog from '../../components/app/Dialog'
+import DialogFooter from '../../components/app/DialogFooter'
 import { EmptyState, ErrorState, PageHeader, PageSkeleton } from '../../components/app/ui'
 import ActionMenu from '../../components/classroom/ActionMenu'
 import { fieldClass } from '../../components/forms/fieldStyles'
@@ -82,7 +83,7 @@ function StudentsContent() {
       </PageHeader>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line">
-        <nav className="-mb-px flex gap-1" aria-label="Statut d’inscription">
+        <nav className="-mb-px flex max-w-full gap-1 overflow-x-auto" aria-label="Statut d’inscription">
           {tabs.map(({ value, label, icon: Icon }) => {
             const active = current === value
             return (
@@ -289,6 +290,7 @@ function EditStudentDialog({ student, programs, onClose, onSaved }) {
     <Dialog
       open={Boolean(student)}
       onClose={onClose}
+      icon={Pencil}
       title="Modifier l’étudiant"
       description="Identité et parcours certifiés par l’établissement. L’étudiant ne peut plus les modifier lui-même."
     >
@@ -326,14 +328,14 @@ function EditStudentDialog({ student, programs, onClose, onSaved }) {
           />
         </div>
         <TextField label="Matricule" value={form.matricule} onChange={(e) => set({ matricule: e.target.value })} error={fieldErrors.matricule} />
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             Annuler
           </Button>
           <Button type="submit" loading={saving} disabled={!form.program || !form.semester || !form.level}>
             Enregistrer
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </Dialog>
   )
@@ -350,6 +352,8 @@ function RejectDialog({ student, busy, onClose, onConfirm }) {
     <Dialog
       open={Boolean(student)}
       onClose={close}
+      icon={UserX}
+      tone="danger"
       title={approved ? 'Retirer l’inscription ?' : 'Refuser la demande ?'}
       description={
         student &&
@@ -375,14 +379,14 @@ function RejectDialog({ student, busy, onClose, onConfirm }) {
             className={`${fieldClass(false)} mt-1.5 resize-none py-2`}
           />
         </label>
-        <div className="flex justify-end gap-2">
+        <DialogFooter>
           <Button type="button" variant="secondary" onClick={close}>
             Annuler
           </Button>
           <Button type="submit" variant="danger" loading={busy}>
-            {approved ? 'Retirer' : 'Refuser'}
+            {approved ? 'Retirer l’inscription' : 'Refuser la demande'}
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </Dialog>
   )

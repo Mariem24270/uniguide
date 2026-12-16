@@ -3,6 +3,7 @@
 from django.db.models import Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.fields import BooleanField
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -43,8 +44,15 @@ def institution_row(inst):
     }
 
 
+def confirmed_institutions():
+    """Sans les inscriptions dont l'adresse e-mail n'a pas encore été confirmée."""
+    return Institution.objects.exclude(
+        status=Institution.Status.PENDING,
+        pk__in=InstitutionManager.objects.filter(user__email_verified=False).values('institution'))
+
+
 def institutions_qs():
-    return Institution.objects.annotate(
+    return confirmed_institutions().annotate(
         programs_count=Count('programs', distinct=True),
         teachers_count=Count('teachers', distinct=True),
         students_count=Count('programs__students', distinct=True),
@@ -53,7 +61,7 @@ def institutions_qs():
 
 class OverviewView(PlatformView):
     def get(self, request):
-        by_status = dict(Institution.objects.values_list('status').annotate(n=Count('id')))
+        by_status = dict(confirmed_institutions().values_list('status').annotate(n=Count('id')))
         by_role = dict(User.objects.values_list('role').annotate(n=Count('id')))
         pending = institutions_qs().filter(status=Institution.Status.PENDING).order_by('-created_at')[:5]
         return Response({
@@ -149,7 +157,7 @@ class UserDetailView(PlatformView):
         if user.pk == request.user.pk or user.is_superuser:
             return Response({'detail': 'Ce compte ne peut pas être modifié ici.'}, status=status.HTTP_403_FORBIDDEN)
         if 'is_active' in request.data:
-            user.is_active = bool(request.data['is_active'])
+            user.is_active = BooleanField().run_validation(request.data['is_active'])
             user.save(update_fields=['is_active'])
         return Response({'id': user.id, 'is_active': user.is_active})
 

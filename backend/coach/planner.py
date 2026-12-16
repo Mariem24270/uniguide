@@ -1,28 +1,35 @@
 """
-Planning de révision sur 7 jours, fondé sur des règles explicables (pas d'IA) :
+Emploi du temps de révision sur 7 jours, fondé sur des règles explicables (pas d'IA) :
 
-- chaque matière reçoit un poids = coefficient × besoin (moyenne faible → besoin fort) ;
+- les séances se placent dans les disponibilités de l'étudiant (heure et durée, jour par jour) ;
+- chaque matière reçoit un poids = coefficient × besoin (moyenne ou chapitre faible → besoin fort) ;
 - une évaluation proche augmente fortement ce poids, jusqu'à la veille (« préparer l'évaluation ») ;
-- les séances alternent « revoir le cours » et « s'entraîner (QCM) », chapitre après chapitre ;
+- dans une matière, les chapitres fragiles passent d'abord ; on alterne « revoir » et « s'entraîner (QCM) » ;
 - on évite deux séances de la même matière le même jour, sauf veille d'évaluation.
 
-Chaque séance porte une phrase « pourquoi » pour que l'étudiant comprenne le choix.
+Le planning se recalcule chaque jour, et dès qu'une note ou une évaluation change. Les séances faites
+ou déplacées par l'étudiant ne bougent jamais. Chaque séance porte une phrase « pourquoi ».
 """
 
-from datetime import timedelta
+import hashlib
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.utils import timezone
 
-from assessments.models import Assessment
-from courses.models import Chapter, Course
+from assessments.models import Assessment, Grade
+from courses.models import Chapter
 from student.diagnosis import diagnose, fr
+from student.insights import chapter_map, main_courses
 
 from .models import StudyPreference, StudySession
 
 HORIZON_DAYS = 7
 SESSION_MINUTES = 45
+BREAK_MINUTES = 10
 EXAM_WINDOW = 21
+RECENT_DAYS = 14
+WEAKNESS = {'priority': 0, 'watch': 1, 'no_data': 2, 'strong': 3}
 
 
 def preference_for(student):
@@ -30,123 +37,175 @@ def preference_for(student):
     return pref
 
 
-def _need(row):
-    """Besoin de révision d'une matière (0,3 à 1,2) selon sa moyenne."""
+def to_minutes(value):
+    """'18:30' ou time(18, 30) → 1110."""
+    if isinstance(value, str):
+        hours, minutes = value.split(':')[:2]
+        return int(hours) * 60 + int(minutes)
+    return value.hour * 60 + value.minute
+
+
+def day_slots(day):
+    """Heures de début (en minutes) des séances d'une journée de disponibilité."""
+    start = to_minutes(day['start'])
+    return [start + i * (SESSION_MINUTES + BREAK_MINUTES) for i in range(day['minutes'] // SESSION_MINUTES)]
+
+
+def overlaps(start, session, minutes=SESSION_MINUTES):
+    other = to_minutes(session.start)
+    return start < other + session.minutes and other < start + minutes
+
+
+def signature(student):
+    """Change dès que le planning doit être recalculé : nouveau jour, note, évaluation ou chapitre."""
+    semester = student.semester_id
+    data = [
+        timezone.localdate().isoformat(), semester,
+        list(Assessment.objects.filter(subject__semester=semester).order_by('id')
+             .values_list('id', 'assessment_date', 'chapter_id')),
+        list(Grade.objects.filter(student=student).order_by('id').values_list('id', 'score')),
+        list(Chapter.objects.filter(course__subject__semester=semester, course__is_published=True)
+             .order_by('id').values_list('id', flat=True)),
+    ]
+    return hashlib.sha256(repr(data).encode()).hexdigest()
+
+
+def refresh_plan(student):
+    """Recalcule le planning seulement si les données ont changé depuis la dernière fois."""
+    if preference_for(student).signature != signature(student):
+        build_plan(student)
+
+
+def _need(average, chapters):
+    """Besoin de révision d'une matière (0,3 à 1,2) : sa moyenne, ou son chapitre le plus fragile."""
+    def need(value):
+        return max(0.3, min(1.2, (16 - value) / 8))
+    weakest = min((c['value'] for c in chapters if c['status'] in ('priority', 'watch')), default=None)
+    base = 0.6 if average is None else need(average)
+    return base if weakest is None else max(base, need(weakest) * 0.8)
+
+
+def _why(row, exam, chapter):
+    weak = chapter and chapter['status'] in ('priority', 'watch')
+    level = ''
+    if weak:
+        level = f'{fr(chapter["value"])}/20' if chapter['source'] == 'grade' else f'{chapter["quiz"]["last"]} % au QCM'
+    if exam:
+        # Une date, pas « dans 3 jours » : la phrase reste vraie si la séance est déplacée.
+        return f'« {exam.title} » le {exam.assessment_date:%d/%m}' + (f', chapitre fragile ({level})' if weak else '')
+    if weak:
+        return f'Chapitre fragile : {level}'
+    if row['status'] == 'priority':
+        return f'Moyenne de {fr(row["average"])}/20 : matière prioritaire'
+    if row['status'] == 'watch':
+        return f'Moyenne de {fr(row["average"])}/20 : à consolider'
     if row['average'] is None:
-        return 0.6
-    return max(0.3, min(1.2, (16 - row['average']) / 8))
-
-
-def _chapter_cycle(subject_ids, student):
-    """Chapitres des cours publiés, par matière, dans l'ordre du cours."""
-    chapters = {sid: [] for sid in subject_ids}
-    rows = (
-        Chapter.objects.filter(course__subject_id__in=subject_ids, course__is_published=True)
-        .select_related('course').order_by('course__publication_date', 'order_number')
-    )
-    for ch in rows:
-        chapters[ch.course.subject_id].append(ch)
-    courses = {}
-    for c in Course.objects.filter(subject_id__in=subject_ids, is_published=True).order_by('-publication_date'):
-        courses.setdefault(c.subject_id, c)
-    # On reprend après le dernier chapitre déjà révisé.
-    done = set(StudySession.objects.filter(student=student, done=True, chapter__isnull=False)
-               .values_list('chapter_id', flat=True))
-    for sid, items in chapters.items():
-        pending = [ch for ch in items if ch.id not in done]
-        chapters[sid] = pending + [ch for ch in items if ch.id in done]
-    return chapters, courses
+        return 'Pas encore de note : prendre de l’avance'
+    return 'Entretenir une matière solide'
 
 
 @transaction.atomic
-def build_plan(student, start=None):
-    """(Re)construit les séances non faites à partir d'aujourd'hui. Renvoie la liste des séances."""
-    today = start or timezone.localdate()
+def build_plan(student):
+    """(Re)construit les séances libres (ni faites, ni déplacées) à partir d'aujourd'hui."""
+    today = timezone.localdate()
     pref = preference_for(student)
     report = diagnose(student)
     rows = {r['id']: r for r in report['subjects']}
-    if not rows:
-        StudySession.objects.filter(student=student, date__gte=today, done=False).delete()
-        return []
+    upcoming = StudySession.objects.filter(student=student, date__gte=today)
+    upcoming.filter(done=False, pinned=False).delete()
+    StudyPreference.objects.filter(pk=pref.pk).update(signature=signature(student))
 
     exams = {}
     for a in (Assessment.objects.filter(subject_id__in=rows, assessment_date__gte=today,
                                         assessment_date__lte=today + timedelta(days=EXAM_WINDOW))
               .exclude(grades__student=student).order_by('assessment_date')):
         exams.setdefault(a.subject_id, a)
+    courses = main_courses(list(rows))
+    # Sans cours publié ni évaluation, il n'y a rien à réviser dans la matière.
+    rows = {sid: r for sid, r in rows.items() if sid in courses or sid in exams}
 
-    chapters, courses = _chapter_cycle(list(rows), student)
-    cursor = {sid: 0 for sid in rows}
-    last_kind = {}
+    # Continuité : ce qui vient d'être fait compte dans la rotation, et un cours revu appelle son QCM.
     used = {sid: 0.0 for sid in rows}
+    last = {}
+    recent = set()
+    for s in StudySession.objects.filter(student=student, done=True, date__gte=today - timedelta(days=RECENT_DAYS)):
+        last[s.subject_id] = s
+        recent.add(s.chapter_id)
+        if s.date >= today - timedelta(days=3) and s.subject_id in used:
+            used[s.subject_id] += 0.5
+    chapters = {}
+    for sid, items in chapter_map(student, report).items():
+        def rank(c, sid=sid):
+            prev = last.get(sid)
+            to_practise = prev and prev.kind == StudySession.Kind.REVIEW and prev.chapter_id == c['id']
+            return (not to_practise, c['id'] in recent, WEAKNESS[c['status']],
+                    c['value'] if c['status'] != 'no_data' else 0)
+        chapters[sid] = sorted(items, key=rank)
+    last_kind = {sid: s.kind for sid, s in last.items()}
+    cursor = {sid: 0 for sid in rows}
 
-    StudySession.objects.filter(student=student, date__gte=today, done=False).delete()
-    already = {}
-    for s in StudySession.objects.filter(student=student, date__gte=today, done=True):
-        already.setdefault(s.date, []).append(s)
+    kept = {}
+    for s in upcoming:  # séances faites ou déplacées : elles restent à leur place
+        kept.setdefault(s.date, []).append(s)
 
-    slots_per_day = max(1, round(pref.minutes_per_day / SESSION_MINUTES))
     sessions = []
     for offset in range(HORIZON_DAYS):
         day = today + timedelta(days=offset)
-        if pref.rest_day is not None and day.weekday() == pref.rest_day:
-            continue
-        done_today = already.get(day, [])
-        taken = {s.subject_id for s in done_today}
-        for slot in range(len(done_today), slots_per_day):
-            best, best_score, why = None, -1, ''
+        fixed = kept.get(day, [])
+        slots = day_slots(pref.week[day.weekday()])
+        room = max(0, len(slots) - len(fixed))
+        slots = [t for t in slots if not any(overlaps(t, s) for s in fixed)][:room]
+        taken = [s.subject_id for s in fixed]
+        for s in fixed:
+            if s.subject_id in used:
+                used[s.subject_id] += 1
+        for order, start in enumerate(slots):
+            best, best_score = None, None
             for sid, row in rows.items():
                 exam = exams.get(sid)
-                if exam and exam.assessment_date < day:
-                    exam = None  # évaluation passée : la matière redevient « normale »
-                score = row['coefficient'] * _need(row)
-                reason = ''
-                if exam:
-                    days_left = (exam.assessment_date - day).days
+                days_left = (exam.assessment_date - day).days if exam else None
+                score = row['coefficient'] * _need(row['average'], chapters[sid]) - used[sid] * 0.9
+                if exam and days_left >= 0:
                     score += 6 / (days_left + 1)
-                    reason = (f'« {exam.title} » {"demain" if days_left == 1 else "aujourd’hui" if days_left == 0 else f"dans {days_left} jours"}')
-                elif row['status'] == 'priority':
-                    reason = f'Moyenne de {fr(row["average"])}/20 : matière prioritaire'
-                elif row['status'] == 'watch':
-                    reason = f'Moyenne de {fr(row["average"])}/20 : à consolider'
-                elif row['average'] is None:
-                    reason = 'Pas encore de note : prendre de l’avance'
-                else:
-                    reason = 'Entretenir une matière solide'
-                score -= used[sid] * 0.9  # rotation entre matières
-                exam_eve = exam and (exam.assessment_date - day).days == 1
-                if sid in taken and not exam_eve:
+                if sid in taken and days_left != 1:
                     score -= 100
-                if score > best_score:
-                    best, best_score, why = sid, score, reason
+                if best_score is None or score > best_score:
+                    best, best_score = sid, score
             if best is None:
                 break
             exam = exams.get(best)
             if exam and exam.assessment_date < day:
-                exam = None
-            exam_close = exam and 0 <= (exam.assessment_date - day).days <= 2
-            second_today = best in {s.subject_id for s in sessions if s.date == day}
-            if exam_close and not second_today:
+                exam = None  # évaluation passée : la matière redevient « normale »
+            days_left = (exam.assessment_date - day).days if exam else None
+            course = courses.get(best)
+            can_practise = bool(course and course.docs)  # un QCM se construit à partir d'un PDF
+            again = best in taken
+            if exam and days_left <= 2 and not again:
                 kind = StudySession.Kind.EXAM
-            elif second_today or last_kind.get(best) == StudySession.Kind.REVIEW:
-                kind = StudySession.Kind.PRACTICE  # 2e séance la veille d'une évaluation : s'entraîner
+            elif can_practise and (again or last_kind.get(best) == StudySession.Kind.REVIEW):
+                kind = StudySession.Kind.PRACTICE
             else:
                 kind = StudySession.Kind.REVIEW
+
+            items = chapters[best]
             chapter = None
-            subject_chapters = chapters.get(best) or []
-            if exam and exam.chapter_id and (exam.assessment_date - day).days <= 7:
-                chapter = exam.chapter  # l'évaluation porte sur ce chapitre : on le travaille en priorité
-            elif subject_chapters and kind != StudySession.Kind.EXAM:
-                chapter = subject_chapters[cursor[best] % len(subject_chapters)]
-                if kind == StudySession.Kind.PRACTICE:
+            if exam and exam.chapter_id and days_left <= 7:
+                chapter = next((c for c in items if c['id'] == exam.chapter_id), None)
+            elif items and kind == StudySession.Kind.EXAM:
+                chapter = items[0] if items[0]['status'] in ('priority', 'watch') else None
+            elif items:
+                chapter = items[cursor[best] % len(items)]
+                if kind == StudySession.Kind.PRACTICE or not can_practise:
                     cursor[best] += 1  # chapitre revu puis pratiqué → on passe au suivant
             sessions.append(StudySession(
-                student=student, date=day, subject_id=best,
-                course=chapter.course if chapter else courses.get(best), chapter=chapter,
-                kind=kind, minutes=SESSION_MINUTES, reason=why[:200], order=slot,
+                student=student, date=day, subject_id=best, order=order, minutes=SESSION_MINUTES,
+                start=(datetime.min + timedelta(minutes=start)).time(),
+                course_id=chapter['course']['id'] if chapter else course.id if course else None,
+                chapter_id=chapter['id'] if chapter else None,
+                kind=kind, reason=_why(rows[best], exam, chapter)[:200],
             ))
             last_kind[best] = kind
             used[best] += 1
-            taken.add(best)
+            taken.append(best)
     StudySession.objects.bulk_create(sessions)
     return sessions

@@ -1,9 +1,11 @@
+import { CheckCircle2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { homePathFor } from '../auth/homePath'
 import { useAuth } from '../auth/useAuth'
 import { useGoogleSignIn } from '../auth/useGoogleSignIn'
 import AuthLayout from '../components/auth/AuthLayout'
+import CheckInbox from '../components/auth/CheckInbox'
 import GoogleButton from '../components/auth/GoogleButton'
 import OrDivider from '../components/auth/OrDivider'
 import FormAlert from '../components/forms/FormAlert'
@@ -17,10 +19,11 @@ export default function Login() {
   const location = useLocation()
   const google = useGoogleSignIn()
 
-  const [form, setForm] = useState({ email: '', password: '' })
+  const [form, setForm] = useState({ email: location.state?.email ?? '', password: '' })
   const [errors, setErrors] = useState({})
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [unverified, setUnverified] = useState(false)
 
   const update = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }))
 
@@ -38,6 +41,7 @@ export default function Login() {
       const { user } = await login(form)
       navigate(location.state?.from ?? homePathFor(user), { replace: true })
     } catch (err) {
+      if (err.data?.code === 'email_unverified') return setUnverified(true)
       setErrors(err.fieldErrors ?? {})
       setFormError(err.message)
     } finally {
@@ -46,6 +50,30 @@ export default function Login() {
   }
 
   const busy = submitting || google.loading
+
+  if (unverified) {
+    return (
+      <AuthLayout
+        title="Confirme ton adresse."
+        subtitle="Ton compte existe, il reste une étape avant de te connecter."
+        brandTitle="Plus qu’un clic"
+        brandHighlight="et c’est parti."
+        footer={
+          <button
+            type="button"
+            onClick={() => setUnverified(false)}
+            className="font-bold text-forest-900 underline decoration-sun decoration-2 underline-offset-4"
+          >
+            Retour à la connexion
+          </button>
+        }
+      >
+        <CheckInbox email={form.email.trim()} resendPath="/auth/email/resend/">
+          Ouvre le message envoyé lors de ton inscription et clique sur le lien de confirmation.
+        </CheckInbox>
+      </AuthLayout>
+    )
+  }
 
   return (
     <AuthLayout
@@ -63,6 +91,11 @@ export default function Login() {
       }
     >
       <div className="space-y-6">
+        {location.state?.notice && (
+          <p role="status" className="flex items-center gap-2.5 rounded-lg bg-sage px-3.5 py-2.5 text-[13px] font-medium text-forest-900">
+            <CheckCircle2 className="size-4 shrink-0 text-forest-600" /> {location.state.notice}
+          </p>
+        )}
         <GoogleButton onClick={google.signIn} loading={google.loading} disabled={submitting} />
         <FormAlert>{google.error}</FormAlert>
         <OrDivider />
@@ -89,6 +122,15 @@ export default function Login() {
             error={errors.password}
             disabled={busy}
           />
+          <p className="text-right text-sm">
+            <Link
+              to="/mot-de-passe-oublie"
+              state={{ email: form.email }}
+              className="font-bold text-forest-900/70 hover:text-forest-900 hover:underline"
+            >
+              Mot de passe oublié ?
+            </Link>
+          </p>
           <Button type="submit" variant="dark" size="lg" loading={submitting} disabled={google.loading} className="mt-2 w-full">
             Se connecter
           </Button>

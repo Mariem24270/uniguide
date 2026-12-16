@@ -20,7 +20,7 @@ export const studentNav = [
 export const studentTools = [
   { label: 'Mes notes', to: '/etudiant/notes', icon: ClipboardList, ready: true },
   { label: 'Diagnostic', to: '/etudiant/diagnostic', icon: ScanSearch, ready: true },
-  { label: 'Planning', to: '/etudiant/planning', icon: CalendarCheck, ready: true },
+  { label: 'Emploi du temps', to: '/etudiant/planning', icon: CalendarCheck, ready: true },
   { label: 'Assistant IA', to: '/etudiant/assistant', icon: Bot, ready: true },
   { label: 'QCM', to: '/etudiant/qcm', icon: ListChecks, ready: true },
   { label: 'Progression', to: '/etudiant/progression', icon: TrendingUp, ready: true },

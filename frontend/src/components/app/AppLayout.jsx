@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { Bell, ChevronRight, ChevronsUpDown, Lock, LogOut, Menu, PanelLeft, UserRound, X } from 'lucide-react'
+import { Bell, ChevronRight, ChevronsUpDown, Lock, LogOut, Menu, PanelLeft, Smartphone, UserRound, X } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useEnrollmentWatch } from '../../hooks/useEnrollmentWatch'
@@ -8,7 +8,9 @@ import { notificationsLink, spaces } from '../../data/spaces'
 import { useApi } from '../../hooks/useApi'
 import { apiFetch } from '../../lib/api'
 import { classLink, classTheme } from '../../lib/classTheme'
+import { promptInstall, useInstallMode } from '../../lib/install'
 import { easeOutExpo } from '../../lib/motion'
+import AppleInstallDialog from './AppleInstallDialog'
 import Avatar from './Avatar'
 import NotificationRow from './NotificationRow'
 import LogoutDialog from './LogoutDialog'
@@ -302,8 +304,11 @@ function UserMenu({ user, config, collapsed, onLogout }) {
   const [open, setOpen] = useState(false)
   const ref = useDismiss(open, setOpen)
   const name = [user.first_name, user.last_name].filter(Boolean).join(' ') || user.email
+  const installMode = useInstallMode()
+  const [appleHelp, setAppleHelp] = useState(false)
   return (
     <div ref={ref} className="relative">
+      <AppleInstallDialog open={appleHelp} onClose={() => setAppleHelp(false)} />
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -346,6 +351,20 @@ function UserMenu({ user, config, collapsed, onLogout }) {
             >
               <UserRound className="size-3.5 text-muted" /> Mon profil
             </Link>
+            {installMode && (
+              <button
+                role="menuitem"
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  if (installMode === 'prompt') promptInstall()
+                  else setAppleHelp(true)
+                }}
+                className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] hover:bg-ink/5"
+              >
+                <Smartphone className="size-3.5 text-muted" /> Installer l’application
+              </button>
+            )}
             <button
               role="menuitem"
               type="button"

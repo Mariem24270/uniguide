@@ -1,9 +1,10 @@
-import { Info } from 'lucide-react'
+import { Info, School } from 'lucide-react'
 import { useState } from 'react'
 import { useApi } from '../../hooks/useApi'
 import { apiFetch } from '../../lib/api'
 import { formatNumber } from '../../lib/format'
 import Dialog from '../app/Dialog'
+import DialogFooter from '../app/DialogFooter'
 import FormAlert from '../forms/FormAlert'
 import SelectField from '../forms/SelectField'
 import TextField from '../forms/TextField'
@@ -107,9 +108,10 @@ export default function CreateClassDialog({ open, onClose, teachers = [], teache
     <Dialog
       open={open}
       onClose={onClose}
-      size="max-w-xl"
+      size="sm:max-w-xl"
+      icon={School}
       title="Créer une classe"
-      description="Une classe = une matière. Une matière appartient à un semestre d’une filière : les étudiants de ce semestre y ont accès automatiquement."
+      description="Une classe correspond à une matière. Les étudiants de son semestre y ont accès automatiquement."
     >
       <form onSubmit={submit} noValidate className="space-y-4">
         <FormAlert>{formError}</FormAlert>
@@ -126,7 +128,7 @@ export default function CreateClassDialog({ open, onClose, teachers = [], teache
 
         {/* 1. Filière */}
         <SelectField
-          label="1. Filière"
+          label="Filière"
           placeholder={loaded ? 'Choisir…' : 'Chargement…'}
           value={program}
           onChange={(e) => setForm((f) => ({ ...f, program: e.target.value, subject: '', semester_order: '' }))}
@@ -154,7 +156,7 @@ export default function CreateClassDialog({ open, onClose, teachers = [], teache
         {/* 2. Matière : existante (le semestre en découle) ou nouvelle */}
         {program && (
           <SelectField
-            label="2. Matière"
+            label="Matière"
             placeholder="Choisir…"
             value={subjectChoice}
             onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
@@ -204,14 +206,14 @@ export default function CreateClassDialog({ open, onClose, teachers = [], teache
           </div>
         )}
 
-        <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className="btn-ghost" onClick={onClose}>
+        <DialogFooter>
+          <button type="button" className="btn-secondary" onClick={onClose}>
             Annuler
           </button>
           <button type="submit" className="btn-primary" disabled={saving || blocked || alreadyMine}>
             {saving ? 'Création…' : chosen ? 'Attribuer la matière' : 'Créer la classe'}
           </button>
-        </div>
+        </DialogFooter>
       </form>
     </Dialog>
   )

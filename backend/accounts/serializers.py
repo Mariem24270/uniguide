@@ -3,11 +3,11 @@ from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
 from rest_framework import serializers
 
-from django.conf import settings
 from django.utils import timezone
 
 from academics.models import Institution, Program, Semester
 
+from .emails import discard_unverified
 from .enrollment import submit_request
 from .models import InstitutionManager, Student, User
 from .services import generate_username
@@ -75,11 +75,12 @@ class StudentSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     student = StudentSerializer(read_only=True, default=None)
     has_google = serializers.SerializerMethodField()
+    has_password = serializers.BooleanField(source='has_usable_password', read_only=True)
     institution = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['id', 'email', 'first_name', 'last_name', 'role', 'has_google', 'student', 'institution']
+        fields = ['id', 'email', 'first_name', 'last_name', 'role', 'has_google', 'has_password', 'student', 'institution']
 
     def get_has_google(self, obj):
         return bool(obj.google_sub)
@@ -106,7 +107,7 @@ class RegisterSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         email = value.strip().lower()
-        if User.objects.filter(email=email).exists():
+        if User.objects.filter(email=email, email_verified=True).exists():
             raise serializers.ValidationError('Un compte existe déjà avec cette adresse e-mail.')
         return email
 
@@ -120,22 +121,22 @@ class RegisterSerializer(serializers.Serializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        discard_unverified(validated_data['email'])
         user = User.objects.create_user(
             username=generate_username(validated_data['email']),
             email=validated_data['email'],
             password=validated_data['password'],
             first_name=validated_data['first_name'],
             last_name=validated_data['last_name'],
-            role=User.Role.STUDENT,
+            role=User.Role.STUDENT, email_verified=False,
         )
-        student = Student.objects.create(
+        Student.objects.create(
             user=user,
             program=validated_data['program'],
             semester=validated_data['semester'],
             level=validated_data['level'],
         )
-        # Une inscription n'est qu'une demande : l'établissement doit la valider.
-        submit_request(student)
+        # La demande est transmise à l'établissement une fois l'adresse confirmée (confirm_email).
         return user
 
 
@@ -152,6 +153,35 @@ class LoginSerializer(serializers.Serializer):
         if user is None:
             raise serializers.ValidationError('Adresse e-mail ou mot de passe incorrect.')
         attrs['user'] = user
+        return attrs
+
+
+class PasswordChangeSerializer(serializers.Serializer):
+    """Le mot de passe actuel est exigé, sauf si le compte n'en a pas encore (connexion Google)."""
+
+    current = serializers.CharField(write_only=True, trim_whitespace=False, required=False, allow_blank=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        user = self.context['user']
+        if user.has_usable_password() and not user.check_password(attrs.get('current', '')):
+            raise serializers.ValidationError({'current': 'Mot de passe actuel incorrect.'})
+        check_password_strength(
+            attrs['password'], email=user.email, first_name=user.first_name, last_name=user.last_name)
+        return attrs
+
+
+class EmailSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
+class PasswordResetSerializer(serializers.Serializer):
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        user = self.context['user']
+        check_password_strength(
+            attrs['password'], email=user.email, first_name=user.first_name, last_name=user.last_name)
         return attrs
 
 
@@ -237,7 +267,7 @@ class InstitutionRegisterSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         email = value.strip().lower()
-        if User.objects.filter(email=email).exists():
+        if User.objects.filter(email=email, email_verified=True).exists():
             raise serializers.ValidationError('Un compte existe déjà avec cette adresse e-mail.')
         return email
 
@@ -248,13 +278,15 @@ class InstitutionRegisterSerializer(serializers.Serializer):
 
     @transaction.atomic
     def create(self, data):
+        discard_unverified(data['email'])
         institution = Institution.objects.create(
             name=data['institution_name'], type=data['institution_type'], address=data.get('address', ''),
-            status=Institution.Status.ACTIVE if settings.INSTITUTIONS_AUTO_APPROVE else Institution.Status.PENDING,
+            status=Institution.Status.PENDING,  # INSTITUTIONS_AUTO_APPROVE s'applique à la confirmation
         )
         user = User.objects.create_user(
             username=generate_username(data['email']), email=data['email'], password=data['password'],
             first_name=data['first_name'], last_name=data['last_name'], role=User.Role.ADMIN,
+            email_verified=False,
         )
         InstitutionManager.objects.create(user=user, institution=institution, job_title=data.get('job_title', ''))
         return user
@@ -280,7 +312,6 @@ class AcceptInvitationSerializer(serializers.Serializer):
         for field in ('first_name', 'last_name'):
             if self.validated_data.get(field):
                 setattr(user, field, self.validated_data[field])
-        user.is_active = True
         user.save()
         invitation.accepted_at = timezone.now()
         invitation.save(update_fields=['accepted_at'])

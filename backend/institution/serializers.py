@@ -4,6 +4,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from academics.models import AcademicYear, Program, Semester, Subject, TeachingAssignment
+from accounts.emails import discard_unverified
 from accounts.models import Invitation, Student, Teacher, User, invitation_url
 from accounts.services import generate_username
 
@@ -125,7 +126,7 @@ class TeacherInviteSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         email = value.strip().lower()
-        if User.objects.filter(email=email).exists():
+        if User.objects.filter(email=email, email_verified=True).exists():
             raise serializers.ValidationError('Un compte existe déjà avec cette adresse e-mail.')
         return email
 
@@ -138,6 +139,7 @@ class TeacherInviteSerializer(serializers.Serializer):
     @transaction.atomic
     def create(self, data):
         institution = self.context['institution']
+        discard_unverified(data['email'])
         user = User.objects.create_user(
             username=generate_username(data['email']), email=data['email'], password=None,
             first_name=data['first_name'], last_name=data['last_name'], role=User.Role.TEACHER,

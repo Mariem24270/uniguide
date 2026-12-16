@@ -130,7 +130,7 @@ def build(*, course, chapter, documents, count, difficulty, extra_headings=()):
     if not corpus:
         raise LocalGenerationError(
             'Le texte de ces PDF n’a pas pu être lu (document scanné ou image) : '
-            'demande à ton enseignant d’ajouter des questions à la banque du cours.')
+            'demande à ton enseignant un PDF avec du texte sélectionnable.')
 
     headings = list(dict.fromkeys(h for _, h, _ in corpus if h))
     distractor_headings = list(dict.fromkeys([*headings, *extra_headings]))

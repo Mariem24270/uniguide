@@ -7,29 +7,27 @@ import {
   Check,
   CheckCircle2,
   FileText,
+  ListChecks,
   Quote,
   RotateCcw,
   Sparkles,
   X,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { useAuth } from '../../auth/useAuth'
 import Button from '../../components/app/AppButton'
 import { Badge, ErrorState, PageSkeleton } from '../../components/app/ui'
 import { useApi } from '../../hooks/useApi'
 import { apiFetch } from '../../lib/api'
 import { useConfirm } from '../../lib/confirm'
 import { useToast } from '../../lib/toast'
-import { quizBase, scoreTone } from './quizUtils'
+import { difficultyLabel, QUIZ_BASE as base, scoreTone } from './quizUtils'
 
 const letters = ['A', 'B', 'C', 'D']
 
 export default function QuizPlayer() {
   const { id } = useParams()
-  const { user } = useAuth()
-  const base = quizBase(user)
   const { data, error, loading, reload } = useApi(`/quizzes/${id}/`)
   const [override, setOverride] = useState(null)
   const quiz = override?.id === Number(id) ? override : data
@@ -51,7 +49,7 @@ export default function QuizPlayer() {
             </p>
             <h1 className="mt-1 text-[1.6rem] font-semibold tracking-tight text-ink">{quiz.title}</h1>
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <Badge>{quiz.difficulty_label}</Badge>
+              <Badge>{difficultyLabel(quiz)}</Badge>
               <Badge>{quiz.kind_label}</Badge>
               <Badge>{quiz.status === 'ready' ? quiz.total : quiz.requested} questions</Badge>
               {quiz.sources.map((s) => (
@@ -73,7 +71,7 @@ export default function QuizPlayer() {
                 </p>
               )}
               {quiz.submitted_at ? (
-                <Results quiz={quiz} base={base} role={user.role} />
+                <Results key={quiz.id} quiz={quiz} base={base} />
               ) : (
                 <Play key={quiz.id} quiz={quiz} onDone={setOverride} />
               )}
@@ -233,8 +231,13 @@ function Failed({ quiz, base }) {
 const isAnswered = (a) => (Array.isArray(a) ? a.length > 0 : a != null)
 
 function Play({ quiz, onDone }) {
-  const [index, setIndex] = useState(0)
-  const [answers, setAnswers] = useState(() => quiz.questions.map((q) => (q.multiple ? [] : null)))
+  // Reprend les réponses enregistrées, à la première question encore sans réponse.
+  const [answers, setAnswers] = useState(() =>
+    quiz.questions.map((q, i) => (q.multiple ? (quiz.draft?.[i] ?? []) : (quiz.draft?.[i]?.[0] ?? null))),
+  )
+  const [index, setIndex] = useState(() => Math.max(answers.findIndex((a) => !isAnswered(a)), 0))
+  const [saved, setSaved] = useState(answers.some(isAnswered) ? 'saved' : '')
+  const queue = useRef(Promise.resolve())
   const [sending, setSending] = useState(false)
   const confirm = useConfirm()
   const { toast } = useToast()
@@ -242,14 +245,18 @@ function Play({ quiz, onDone }) {
   const last = index === quiz.total - 1
   const answered = answers.filter(isAnswered).length
 
-  const choose = (i) =>
-    setAnswers((all) =>
-      all.map((v, k) => {
-        if (k !== index) return v
-        if (!q.multiple) return i
-        return v.includes(i) ? v.filter((x) => x !== i) : [...v, i].sort()
-      }),
-    )
+  const choose = (i) => {
+    const toggle = (v) => (v.includes(i) ? v.filter((x) => x !== i) : [...v, i].sort())
+    const next = answers.map((v, k) => (k !== index ? v : q.multiple ? toggle(v) : i))
+    setAnswers(next)
+    // Enregistrements l'un après l'autre : le dernier choix est toujours celui qui reste.
+    queue.current = queue.current
+      .then(() => apiFetch(`/quizzes/${quiz.id}/draft/`, { method: 'PUT', body: { answers: next } }))
+      .then(
+        () => setSaved('saved'),
+        () => setSaved('error'),
+      )
+  }
 
   const submit = async () => {
     const missing = quiz.total - answered
@@ -257,8 +264,13 @@ function Play({ quiz, onDone }) {
       missing &&
       !(await confirm({
         title: 'Terminer le QCM ?',
-        description: `${missing} question(s) sans réponse seront comptées comme fausses.`,
-        confirmLabel: 'Terminer',
+        description:
+          missing > 1
+            ? `${missing} questions sont sans réponse : elles seront comptées comme fausses.`
+            : 'Une question est sans réponse : elle sera comptée comme fausse.',
+        confirmLabel: 'Terminer et corriger',
+        cancelLabel: 'Continuer à répondre',
+        icon: ListChecks,
       }))
     )
       return
@@ -280,7 +292,17 @@ function Play({ quiz, onDone }) {
         <span className="tabular">
           Question {index + 1} / {quiz.total}
         </span>
-        <span className="tabular">{answered} répondue(s)</span>
+        <span className="flex items-center gap-3">
+          {saved === 'saved' && (
+            <span className="inline-flex items-center gap-1 text-sage-600">
+              <Check className="size-3.5" /> Enregistré
+            </span>
+          )}
+          {saved === 'error' && <span className="text-danger">Non enregistré</span>}
+          <span className="tabular">
+            {answered}/{quiz.total}
+          </span>
+        </span>
       </div>
       <div className="mt-2 flex gap-1">
         {quiz.questions.map((_, i) => (
@@ -360,8 +382,21 @@ function Play({ quiz, onDone }) {
 
 /* ------------------------------------------------------------------ Résultats */
 
-function Results({ quiz, base, role }) {
+function Results({ quiz, base }) {
   const navigate = useNavigate()
+  const { toast } = useToast()
+  const [restarting, setRestarting] = useState(false)
+  const retake = async () => {
+    setRestarting(true)
+    try {
+      const next = await apiFetch(`/quizzes/${quiz.id}/retake/`, { method: 'POST' })
+      navigate(`${base}/${next.id}`)
+      window.scrollTo({ top: 0 })
+    } catch (err) {
+      toast({ title: 'Impossible de recommencer', description: err.message, tone: 'error' })
+      setRestarting(false)
+    }
+  }
   const ratio = quiz.total ? quiz.score / quiz.total : 0
   const percent = Math.round(ratio * 100)
   const tone = scoreTone(ratio)
@@ -373,7 +408,7 @@ function Results({ quiz, base, role }) {
         : 'Reprends les points du cours ci-dessous, puis réessaie.'
   const ring = { brand: 'text-brand', warn: 'text-honey-600', danger: 'text-[#b4452f]' }[tone]
   const review = quiz.review ?? []
-  const courseLink = role === 'teacher' ? `/enseignant/cours/${quiz.course.id}` : `/etudiant/cours/${quiz.course.id}`
+  const courseLink = `/etudiant/cours/${quiz.course.id}`
 
   return (
     <div className="space-y-4">
@@ -411,8 +446,12 @@ function Results({ quiz, base, role }) {
           <h2 className="text-lg font-semibold tracking-tight text-ink">{message}</h2>
           <p className="mt-1 text-[12px] text-subtle">QCM d’entraînement : ce score n’est pas une note officielle.</p>
           <div className="mt-4 flex flex-wrap gap-2">
+            <Button icon={RotateCcw} loading={restarting} onClick={retake}>
+              Recommencer ce QCM
+            </Button>
             <Button
-              icon={RotateCcw}
+              variant="secondary"
+              icon={Sparkles}
               onClick={() => navigate(`${base}?cours=${quiz.course.id}${quiz.chapter ? `&chapitre=${quiz.chapter.id}` : ''}`)}
             >
               Nouveau QCM sur ce cours

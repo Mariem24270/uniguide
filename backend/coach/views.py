@@ -4,14 +4,13 @@ from collections import defaultdict
 from datetime import timedelta
 
 from django.conf import settings
-from django.db.models import Max
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from assessments.models import Grade
+from assessments.models import Assessment, Grade
 from courses.models import CourseDocument
 from quizzes.generator import GenerationError, pick_documents
 from quizzes.models import Quiz
@@ -21,7 +20,17 @@ from student.views import visible_courses
 
 from .assistant import reply
 from .models import Conversation, Message, StudySession
-from .planner import HORIZON_DAYS, build_plan, preference_for
+from .planner import (
+    EXAM_WINDOW,
+    HORIZON_DAYS,
+    SESSION_MINUTES,
+    build_plan,
+    day_slots,
+    overlaps,
+    preference_for,
+    refresh_plan,
+    to_minutes,
+)
 
 DAILY_MESSAGES = getattr(settings, 'COACH_DAILY_MESSAGES', 40)
 
@@ -124,15 +133,59 @@ class MessageCreateView(ConversationDetailView):
 
 # --- Planning de révision -----------------------------------------------------------------------
 
+class DaySerializer(serializers.Serializer):
+    start = serializers.TimeField(format='%H:%M')
+    minutes = serializers.ChoiceField(choices=[0, 45, 90, 135, 180])
+
+    def validate(self, day):
+        row = {'start': day['start'].strftime('%H:%M'), 'minutes': day['minutes']}
+        slots = day_slots(row)
+        if slots and slots[-1] + SESSION_MINUTES > 24 * 60:
+            raise serializers.ValidationError('La journée dépasse minuit : commence plus tôt ou réduis la durée.')
+        return row
+
+
 class PreferenceSerializer(serializers.Serializer):
-    minutes_per_day = serializers.ChoiceField(choices=[45, 90, 135, 180])
-    rest_day = serializers.IntegerField(min_value=0, max_value=6, allow_null=True, required=False)
+    week = DaySerializer(many=True)
+
+    def validate_week(self, week):
+        if len(week) != 7:
+            raise serializers.ValidationError('Indique les sept jours de la semaine.')
+        if not any(d['minutes'] for d in week):
+            raise serializers.ValidationError('Garde au moins un jour de révision.')
+        return week
+
+
+class SessionSerializer(serializers.Serializer):
+    done = serializers.BooleanField(required=False)
+    date = serializers.DateField(required=False)
+    start = serializers.TimeField(required=False)
+
+    def validate(self, data):
+        session = self.instance
+        if 'date' not in data and 'start' not in data:
+            return data
+        if session.done:
+            raise serializers.ValidationError('Cette séance est déjà faite : elle ne peut plus être déplacée.')
+        today = timezone.localdate()
+        day, start = data.get('date', session.date), data.get('start', session.start)
+        if not today <= day < today + timedelta(days=HORIZON_DAYS):
+            raise serializers.ValidationError('Choisis un jour parmi les sept prochains.')
+        begin = to_minutes(start)
+        if begin + session.minutes > 24 * 60:
+            raise serializers.ValidationError('La séance dépasserait minuit.')
+        others = StudySession.objects.filter(student=session.student, date=day).exclude(pk=session.pk)
+        if any(overlaps(begin, s, session.minutes) for s in others):
+            raise serializers.ValidationError('Tu as déjà une séance à cette heure-là.')
+        return data
 
 
 def session_row(s):
+    end = to_minutes(s.start) + s.minutes
     return {
-        'id': s.id, 'date': s.date, 'kind': s.kind, 'kind_label': s.get_kind_display(), 'minutes': s.minutes,
-        'reason': s.reason, 'done': s.done,
+        'id': s.id, 'date': s.date, 'start': s.start.strftime('%H:%M'), 'end': f'{end // 60:02d}:{end % 60:02d}',
+        'kind': s.kind, 'kind_label': s.get_kind_display(), 'minutes': s.minutes,
+        'reason': s.reason, 'done': s.done, 'pinned': s.pinned,
         'subject': {'id': s.subject_id, 'name': s.subject.name},
         'course': {'id': s.course_id, 'title': s.course.title} if s.course_id else None,
         'chapter': {'id': s.chapter_id, 'title': s.chapter.title, 'order': s.chapter.order_number}
@@ -143,46 +196,63 @@ def session_row(s):
 class PlanningView(StudentView):
     def payload(self):
         today = timezone.localdate()
-        pref = preference_for(self.student)
-        sessions = (StudySession.objects.filter(student=self.student, date__gte=today,
-                                                date__lt=today + timedelta(days=HORIZON_DAYS))
-                    .select_related('subject', 'course', 'chapter'))
-        week_ago = today - timedelta(days=7)
-        recent = StudySession.objects.filter(student=self.student, date__gte=week_ago, date__lt=today)
+        mine = StudySession.objects.filter(student=self.student)
+        sessions = list(mine.filter(date__gte=today, date__lt=today + timedelta(days=HORIZON_DAYS))
+                        .select_related('subject', 'course', 'chapter'))
+        recent = mine.filter(date__gte=today - timedelta(days=7), date__lt=today)
+        yesterday = mine.filter(date=today - timedelta(days=1))
+        exams = (Assessment.objects.filter(subject__semester=self.student.semester_id, assessment_date__gte=today,
+                                           assessment_date__lte=today + timedelta(days=EXAM_WINDOW))
+                 .exclude(grades__student=self.student).select_related('subject').order_by('assessment_date', 'id'))
         return {
-            'preferences': {'minutes_per_day': pref.minutes_per_day, 'rest_day': pref.rest_day},
+            'preferences': {'week': preference_for(self.student).week},
             'today': today,
             'sessions': [session_row(s) for s in sessions],
+            'exams': [
+                {
+                    'id': a.id, 'title': a.title, 'kind': a.get_kind_display(), 'date': a.assessment_date,
+                    'days_left': (a.assessment_date - today).days,
+                    'subject': {'id': a.subject_id, 'name': a.subject.name},
+                    'minutes': sum(s.minutes for s in sessions
+                                   if s.subject_id == a.subject_id and s.date <= a.assessment_date),
+                }
+                for a in exams
+            ],
             'last_week': {'planned': recent.count(), 'done': recent.filter(done=True).count()},
+            'missed_yesterday': yesterday.filter(done=False).count(),
         }
 
     def get(self, request):
-        today = timezone.localdate()
-        last = StudySession.objects.filter(student=self.student).aggregate(m=Max('date'))['m']
-        # Planning absent ou presque épuisé : on prolonge automatiquement.
-        if last is None or last < today + timedelta(days=2):
-            build_plan(self.student)
+        refresh_plan(self.student)
         return Response(self.payload())
 
     def post(self, request):
         data = PreferenceSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         pref = preference_for(self.student)
-        pref.minutes_per_day = data.validated_data['minutes_per_day']
-        pref.rest_day = data.validated_data.get('rest_day')
-        pref.save()
+        pref.week = data.validated_data['week']
+        pref.save(update_fields=['week'])
         build_plan(self.student)
         return Response(self.payload())
 
 
 class SessionView(StudentView):
+    """PATCH : cocher une séance, ou la déplacer (elle reste alors à sa place aux recalculs suivants)."""
+
     def patch(self, request, pk):
         session = get_object_or_404(StudySession.objects.select_related('subject', 'course', 'chapter'),
                                     pk=pk, student=self.student)
-        done = bool(request.data.get('done'))
-        session.done = done
-        session.done_at = timezone.now() if done else None
-        session.save(update_fields=['done', 'done_at'])
+        ser = SessionSerializer(session, data=request.data)
+        ser.is_valid(raise_exception=True)
+        data = ser.validated_data
+        if 'done' in data:
+            session.done = data['done']
+            session.done_at = timezone.now() if session.done else None
+        if 'date' in data or 'start' in data:
+            session.date = data.get('date', session.date)
+            session.start = data.get('start', session.start)
+            session.pinned = True
+        session.save()
         return Response(session_row(session))
 
 

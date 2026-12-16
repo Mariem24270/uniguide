@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { useAuth } from '../auth/useAuth'
 import AuthLayout from '../components/auth/AuthLayout'
+import CheckInbox from '../components/auth/CheckInbox'
 import FormAlert from '../components/forms/FormAlert'
 import SelectField from '../components/forms/SelectField'
 import TextField from '../components/forms/TextField'
@@ -33,11 +34,11 @@ const empty = {
 /** Inscription d'un établissement et de son administrateur (compte professionnel). */
 export default function RegisterInstitution() {
   const { registerInstitution } = useAuth()
-  const navigate = useNavigate()
   const [form, setForm] = useState(empty)
   const [errors, setErrors] = useState({})
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [sentTo, setSentTo] = useState('')
 
   const update = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }))
 
@@ -56,14 +57,34 @@ export default function RegisterInstitution() {
 
     setSubmitting(true)
     try {
-      await registerInstitution(form)
-      navigate('/etablissement', { replace: true, state: { welcome: 'new' } })
+      const { email } = await registerInstitution(form)
+      setSentTo(email)
     } catch (err) {
       setErrors(err.fieldErrors ?? {})
       setFormError(err.message)
     } finally {
       setSubmitting(false)
     }
+  }
+
+  if (sentTo) {
+    return (
+      <AuthLayout
+        title="Consultez votre boîte mail."
+        subtitle="Votre espace est créé, il reste à confirmer votre adresse."
+        brandTitle="Plus qu’un clic"
+        brandHighlight="et c’est parti."
+        footer={
+          <Link to="/connexion" className="font-bold text-forest-900 underline decoration-sun decoration-2 underline-offset-4">
+            Aller à la connexion
+          </Link>
+        }
+      >
+        <CheckInbox email={sentTo} resendPath="/auth/email/resend/">
+          Cliquez sur le lien que nous venons d’envoyer. Il est valable 3 jours.
+        </CheckInbox>
+      </AuthLayout>
+    )
   }
 
   return (

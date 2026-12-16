@@ -55,6 +55,16 @@ class TeacherSpaceTests(TestCase):
         foreign = self.assessment(self.other)
         self.assertEqual(self.client.get(f'/api/teacher/assessments/{foreign.id}/grades/').status_code, 404)
 
+    def test_agenda_shows_semester_without_leaking_other_subjects(self):
+        own = self.assessment()
+        self.assessment(self.other)
+        self.assessment(Subject.objects.create(semester=self.s2, name='Réseaux'))  # autre semestre : absent
+        rows = {r['subject']: r for r in self.client.get(f'/api/teacher/subjects/{self.mine.id}/agenda/').data}
+        self.assertEqual(set(rows), {'Algo', 'Maths'})
+        self.assertEqual((rows['Algo']['id'], rows['Algo']['weight']), (own.id, 1.0))
+        self.assertEqual(set(rows['Maths']), {'date', 'kind', 'subject', 'own'})
+        self.assertEqual(self.client.get(f'/api/teacher/subjects/{self.other.id}/agenda/').status_code, 404)
+
     def test_cannot_create_course_on_unassigned_subject(self):
         res = self.client.post('/api/teacher/courses/', {'subject': self.other.id, 'title': 'X'}, format='json')
         self.assertEqual(res.status_code, 400)
@@ -104,9 +114,11 @@ class TeacherSpaceTests(TestCase):
 
     def test_rejects_fake_pdf(self):
         res = self.client.post('/api/teacher/courses/', {'subject': self.mine.id, 'title': 'T'}, format='json')
-        fake = SimpleUploadedFile('virus.pdf', b'MZ\x90\x00 not a pdf', content_type='application/pdf')
-        up = self.client.post(f"/api/teacher/courses/{res.data['id']}/documents/", {'title': 'x', 'file': fake})
-        self.assertEqual(up.status_code, 400)
+        # Le second porte l'en-tête d'un PDF mais n'en est pas un.
+        for content in (b'MZ\x90\x00 not a pdf', b'%PDF-1.4 <script>alert(1)</script>'):
+            fake = SimpleUploadedFile('virus.pdf', content, content_type='application/pdf')
+            up = self.client.post(f"/api/teacher/courses/{res.data['id']}/documents/", {'title': 'x', 'file': fake})
+            self.assertEqual(up.status_code, 400)
 
     def test_roster_contains_only_students_of_the_semester(self):
         a = self.assessment()

@@ -1,10 +1,11 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { useAuth } from '../auth/useAuth'
 import { useGoogleSignIn } from '../auth/useGoogleSignIn'
 import AuthLayout from '../components/auth/AuthLayout'
+import CheckInbox from '../components/auth/CheckInbox'
 import GoogleButton from '../components/auth/GoogleButton'
 import OrDivider from '../components/auth/OrDivider'
 import AcademicFields from '../components/forms/AcademicFields'
@@ -52,7 +53,6 @@ function StepIndicator({ step }) {
 
 export default function Register() {
   const { register } = useAuth()
-  const navigate = useNavigate()
   const google = useGoogleSignIn()
 
   const [step, setStep] = useState(0)
@@ -61,6 +61,7 @@ export default function Register() {
   const [errors, setErrors] = useState({})
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [sentTo, setSentTo] = useState('')
 
   const update = (field) => (e) => setAccount((a) => ({ ...a, [field]: e.target.value }))
 
@@ -81,7 +82,7 @@ export default function Register() {
 
     setSubmitting(true)
     try {
-      await register({
+      const { email } = await register({
         first_name: account.first_name.trim(),
         last_name: account.last_name.trim(),
         email: account.email.trim(),
@@ -90,7 +91,7 @@ export default function Register() {
         semester: Number(academic.semester),
         level: academic.level,
       })
-      navigate('/etudiant', { replace: true, state: { welcome: 'new' } })
+      setSentTo(email)
     } catch (err) {
       const fieldErrors = err.fieldErrors ?? {}
       setErrors(fieldErrors)
@@ -103,6 +104,26 @@ export default function Register() {
   }
 
   const busy = submitting || google.loading
+
+  if (sentTo) {
+    return (
+      <AuthLayout
+        title="Regarde ta boîte mail."
+        subtitle="Ton compte est créé, il reste à confirmer ton adresse."
+        brandTitle="Plus qu’un clic"
+        brandHighlight="et c’est parti."
+        footer={
+          <Link to="/connexion" className="font-bold text-forest-900 underline decoration-sun decoration-2 underline-offset-4">
+            Aller à la connexion
+          </Link>
+        }
+      >
+        <CheckInbox email={sentTo} resendPath="/auth/email/resend/">
+          Clique sur le lien que nous venons d’envoyer. Il est valable 3 jours. Ta demande partira ensuite vers ton établissement.
+        </CheckInbox>
+      </AuthLayout>
+    )
+  }
 
   return (
     <AuthLayout

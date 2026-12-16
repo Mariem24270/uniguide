@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { apiFetch, tokenStore } from '../lib/api'
+import { apiFetch, revokeSession, session, SESSION_KEY } from '../lib/api'
 import { AuthContext } from './AuthContext'
 import { requestGoogleAuthCode } from './google'
 
@@ -9,11 +9,11 @@ import { requestGoogleAuthCode } from './google'
  */
 export default function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
-  const [status, setStatus] = useState(() => (tokenStore.access ? 'loading' : 'anonymous'))
+  const [status, setStatus] = useState(() => (session.exists ? 'loading' : 'anonymous'))
 
-  // Au démarrage : si un jeton est stocké, on récupère le profil.
+  // Au démarrage : si une session existe, on la reprend et on récupère le profil.
   useEffect(() => {
-    if (!tokenStore.access) return
+    if (!session.exists) return
     let cancelled = false
     apiFetch('/auth/me/')
       .then((me) => {
@@ -23,7 +23,7 @@ export default function AuthProvider({ children }) {
       })
       .catch(() => {
         if (cancelled) return
-        tokenStore.clear()
+        session.clear()
         setStatus('anonymous')
       })
     return () => {
@@ -32,7 +32,7 @@ export default function AuthProvider({ children }) {
   }, [])
 
   const startSession = useCallback((data) => {
-    tokenStore.save(data)
+    session.start(data)
     setUser(data.user)
     setStatus('authenticated')
     return data
@@ -43,15 +43,15 @@ export default function AuthProvider({ children }) {
     [startSession],
   )
 
+  /** Crée le compte. Aucune session : l'adresse e-mail doit d'abord être confirmée. */
   const register = useCallback(
-    async (payload) => startSession(await apiFetch('/auth/register/', { method: 'POST', body: payload, auth: false })),
-    [startSession],
+    (payload) => apiFetch('/auth/register/', { method: 'POST', body: payload, auth: false }),
+    [],
   )
 
   const registerInstitution = useCallback(
-    async (payload) =>
-      startSession(await apiFetch('/auth/register-institution/', { method: 'POST', body: payload, auth: false })),
-    [startSession],
+    (payload) => apiFetch('/auth/register-institution/', { method: 'POST', body: payload, auth: false }),
+    [],
   )
 
   /** Active un compte invité (enseignant) en choisissant son mot de passe. */
@@ -70,7 +70,6 @@ export default function AuthProvider({ children }) {
       method: 'POST',
       body: { code },
       auth: false,
-      headers: { 'X-Requested-With': 'XmlHttpRequest' },
     })
     return startSession(data)
   }, [startSession])
@@ -88,15 +87,31 @@ export default function AuthProvider({ children }) {
     return me
   }, [])
 
+  /** Change le mot de passe : les autres appareils sont déconnectés, celui-ci reçoit une nouvelle session. */
+  const changePassword = useCallback(
+    async (payload) => startSession(await apiFetch('/auth/password/', { method: 'POST', body: payload })),
+    [startSession],
+  )
+
+  // Connexion ou déconnexion dans un autre onglet : celui-ci suit, pour ne jamais mélanger deux comptes.
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key === SESSION_KEY && e.newValue !== e.oldValue) window.location.reload()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   const logout = useCallback(() => {
-    tokenStore.clear()
+    revokeSession()
+    session.clear()
     setUser(null)
     setStatus('anonymous')
   }, [])
 
   const value = useMemo(
-    () => ({ user, status, login, register, registerInstitution, acceptInvitation, loginWithGoogle, updateProfile, refreshUser, logout }),
-    [user, status, login, register, registerInstitution, acceptInvitation, loginWithGoogle, updateProfile, refreshUser, logout],
+    () => ({ user, status, login, register, registerInstitution, acceptInvitation, loginWithGoogle, updateProfile, refreshUser, changePassword, logout }),
+    [user, status, login, register, registerInstitution, acceptInvitation, loginWithGoogle, updateProfile, refreshUser, changePassword, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

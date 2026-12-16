@@ -28,7 +28,13 @@ Le front-end (Vite) transmet automatiquement les appels `/api` à `http://127.0.
 | POST | `/api/auth/register/` | Inscription e-mail + mot de passe |
 | POST | `/api/auth/login/` | Connexion e-mail + mot de passe |
 | POST | `/api/auth/google/` | Inscription / connexion avec Google |
-| POST | `/api/auth/token/refresh/` | Renouvellement du jeton d'accès |
+| POST | `/api/auth/session/` | Renouvelle la session (cookie `HttpOnly`) et renvoie un jeton d'accès |
+| DELETE | `/api/auth/session/` | Déconnexion : la session est révoquée sur le serveur |
+| POST | `/api/auth/password/` | Changer son mot de passe (ferme les autres sessions) |
+| POST | `/api/auth/password/forgot/` | Mot de passe oublié : envoie un lien valable 1 heure |
+| POST | `/api/auth/password/reset/` | Choisir le nouveau mot de passe avec le jeton du lien |
+| POST | `/api/auth/email/verify/` | Confirmer son adresse (obligatoire avant la première connexion) |
+| POST | `/api/auth/email/resend/` | Renvoyer l'e-mail de confirmation |
 | GET / PATCH | `/api/auth/me/` | Profil de l'utilisateur connecté |
 | POST | `/api/auth/register-institution/` | Inscription d'un établissement et de son administrateur |
 | GET / POST | `/api/auth/invitations/<jeton>/` | Lire une invitation / l'accepter (choix du mot de passe) |
@@ -47,7 +53,9 @@ Les cours et le diagnostic exigent aussi un parcours complet (filière + semestr
 | GET | `/api/student/courses/<id>/` | Détail d'un cours : chapitres et documents |
 | GET | `/api/student/documents/<id>/file/` | PDF protégé (404 si le cours n'est pas celui de l'étudiant) |
 | GET | `/api/student/grades/` | Notes **de l'étudiant connecté uniquement** (UC04, V04), avec historique des modifications |
-| GET | `/api/student/diagnosis/` | Diagnostic à base de règles (UC05, §7.3) |
+| GET | `/api/student/diagnosis/` | Diagnostic à base de règles (UC05, §7.3) + carte des chapitres, actions classées, évaluations à simuler (`student/insights.py`) |
+| GET / POST | `/api/coach/planning/` | Emploi du temps de révision sur 7 jours ; `POST {week: [{start, minutes} × 7]}` règle les disponibilités |
+| PATCH | `/api/coach/sessions/<id>/` | `{done}` pour cocher, `{date, start}` pour déplacer (la séance ne bouge plus ensuite) |
 | GET | `/api/notifications/` | Notifications (`?unread=1` pour les non lues) |
 | PATCH | `/api/notifications/<id>/` | `{"is_read": true}` |
 | POST | `/api/notifications/read-all/` | Tout marquer comme lu |
@@ -97,6 +105,7 @@ et seulement les étudiants inscrits dans le semestre de ces matières (cahier d
 |---|---|---|
 | GET | `dashboard/` | Matières, moyennes de classe, notes à saisir, évaluations à venir |
 | GET | `subjects/<id>/`, `subjects/<id>/students/` | Détail d'une matière ; étudiants avec moyenne, statut, tendance |
+| GET | `subjects/<id>/agenda/` | Évaluations du semestre (autres matières : type, matière et date seulement) |
 | POST / GET / PATCH / DELETE | `courses/`, `courses/<id>/` | Cours (publier → notification des étudiants) |
 | POST | `courses/<id>/chapters/`, `courses/<id>/documents/` | Chapitre ; dépôt PDF (multipart, 10 Mo, vrai PDF vérifié) |
 | PATCH / DELETE | `chapters/<id>/`, `documents/<id>/` | Modifier / supprimer |
@@ -122,6 +131,10 @@ l'étudiant si elle appartient à son semestre (établissement actif uniquement)
 | GET | `/api/classes/<id>/people/` | Enseignants et étudiants (e-mails visibles par l'enseignant seulement) |
 | POST | `/api/institution/classes/` | (admin) Créer une classe : filière existante ou nouvelle + semestre + matière, affectée à l'enseignant |
 | GET | `/api/classes/<id>/gradebook/` | Enseignant : grille étudiants × évaluations ; étudiant : ses notes uniquement |
+
+## E-mails en développement
+
+Sans `EMAIL_HOST`, les e-mails ne partent pas : ils sont écrits dans `backend/emails/`, avec le lien à ouvrir.
 
 ## Comptes de démo (après `seed_demo`, mot de passe `UniGuide-Demo-2026`)
 
@@ -188,8 +201,8 @@ cours). Le QCM est rédigé par un vrai modèle d'IA **à partir du texte réel 
    `status` (`generating` → `ready` / `failed`) et `progress`.
 
 Bonnes réponses, explications, pages et passages ne sont renvoyés **qu'après soumission**. Le score
-n'est jamais une note officielle. Un mode **sans IA** (`engine: "free"`) reste disponible : banque de
-questions de l'enseignant + questions tirées du texte des PDF.
+n'est jamais une note officielle. Un mode **sans IA** (`engine: "free"`) reste disponible : questions
+tirées du texte des PDF. Les QCM sont réservés aux étudiants (403 pour un enseignant).
 
 ### Fournisseur d'IA (variables de `backend/.env`)
 
@@ -220,6 +233,6 @@ mkdir -p ~/.local/ollama && curl -fsSL https://ollama.com/download/ollama-linux-
 | GET | `/api/quizzes/` | Cours disponibles, historique, statistiques, état du modèle (`ai`) |
 | POST | `/api/quizzes/` | `{"course", "chapter"?, "difficulty": "easy\|medium\|hard", "count": 3–30, "kind": "single\|multiple", "engine": "ai\|free"}` → `202` (IA) ou `201` (sans IA) |
 | GET / DELETE | `/api/quizzes/<id>/` | QCM : `status`, `progress`, questions sans réponses tant qu'il n'est pas soumis |
+| PUT | `/api/quizzes/<id>/draft/` | `{"answers": […]}` : enregistre les réponses en cours (QCM « en cours », repris plus tard) ; `409` une fois corrigé |
+| POST | `/api/quizzes/<id>/retake/` | Recommence un QCM corrigé : copie mélangée, l'ancien score est conservé, ne compte pas dans la limite IA |
 | POST | `/api/quizzes/<id>/submit/` | `{"answers": [indice, [indices], ou null, …]}` → score, corrigé, explications, passages et points à réviser (`review`) |
-| GET / POST | `/api/quizzes/bank/?course=<id>` | Banque de questions du cours (enseignant du cours uniquement) |
-| PATCH / DELETE | `/api/quizzes/bank/<id>/` | Modifier / supprimer une question de la banque |

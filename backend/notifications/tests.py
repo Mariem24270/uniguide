@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from academics.models import AcademicYear, Institution, Program, Semester, Subject, TeachingAssignment
+from accounts.emails import confirm_email
 from accounts.models import InstitutionManager, Student, Teacher, User
 from assessments.models import Assessment
 from courses.models import Course
@@ -78,6 +79,7 @@ class NotificationTests(TestCase):
             'first_name': 'Zoé', 'last_name': 'K', 'email': 'zoe@x.test', 'password': 'Un-Mot-De-Passe-77',
             'program': self.s1.program_id, 'semester': self.s1.id, 'level': 'L1',
         }, format='json')
+        confirm_email(User.objects.get(email='zoe@x.test'))
         admin = APIClient()
         admin.force_authenticate(self.admin)
         data = admin.get('/api/notifications/').data

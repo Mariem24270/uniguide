@@ -1,28 +1,43 @@
 /*
   Client HTTP de l'API UniGuide (Django REST).
   - ajoute le jeton d'accès JWT aux requêtes authentifiées ;
-  - renouvelle automatiquement le jeton expiré grâce au jeton de rafraîchissement ;
+  - renouvelle automatiquement le jeton expiré ;
   - transforme les erreurs DRF en messages lisibles (ApiError).
 */
 
-const ACCESS_KEY = 'uniguide.access'
-const REFRESH_KEY = 'uniguide.refresh'
+/*
+  Sécurité de la session : aucun jeton n'est écrit dans le navigateur.
+  - jeton d'accès (15 min) : seulement en mémoire ;
+  - jeton de renouvellement : cookie HttpOnly posé par le serveur, illisible ici.
+  localStorage ne garde que l'identifiant du compte, pour savoir s'il faut tenter de reprendre
+  la session et pour prévenir les autres onglets d'une connexion ou d'une déconnexion.
+*/
+export const SESSION_KEY = 'uniguide.session'
+let accessToken = null
 
-export const tokenStore = {
-  get access() {
-    return localStorage.getItem(ACCESS_KEY)
+// Anciennes versions : les jetons étaient stockés ici.
+localStorage.removeItem('uniguide.access')
+localStorage.removeItem('uniguide.refresh')
+
+export const session = {
+  get exists() {
+    return localStorage.getItem(SESSION_KEY) !== null
   },
-  get refresh() {
-    return localStorage.getItem(REFRESH_KEY)
-  },
-  save({ access, refresh }) {
-    if (access) localStorage.setItem(ACCESS_KEY, access)
-    if (refresh) localStorage.setItem(REFRESH_KEY, refresh)
+  start({ access, user }) {
+    accessToken = access
+    localStorage.setItem(SESSION_KEY, String(user.id))
   },
   clear() {
-    localStorage.removeItem(ACCESS_KEY)
-    localStorage.removeItem(REFRESH_KEY)
+    accessToken = null
+    localStorage.removeItem(SESSION_KEY)
   },
+}
+
+const AJAX = { 'X-Requested-With': 'XmlHttpRequest' }
+
+/** Déconnexion côté serveur : le jeton de renouvellement est révoqué et le cookie supprimé. */
+export function revokeSession() {
+  return fetch('/api/auth/session/', { method: 'DELETE', headers: AJAX, keepalive: true }).catch(() => {})
 }
 
 export class ApiError extends Error {
@@ -35,6 +50,7 @@ export class ApiError extends Error {
 
   static messageFrom(status, data) {
     if (status === 0) return 'Le serveur est injoignable. Vérifie ta connexion et réessaie.'
+    if (status === 429 && data?.detail?.startsWith('Trop d’essais')) return data.detail
     if (status === 429) return 'Trop de tentatives. Patiente une minute avant de réessayer.'
     if (data?.detail) return data.detail
     if (data?.non_field_errors?.[0]) return data.non_field_errors[0]
@@ -56,17 +72,16 @@ export class ApiError extends Error {
 
 let refreshing = null
 
+/** Un seul onglet à la fois : chaque renouvellement remplace le cookie, l'ancien n'est plus accepté. */
+const oneTabAtATime = (task) => (navigator.locks ? navigator.locks.request('uniguide.session', task) : task())
+
 /** Renouvelle le jeton d'accès (une seule requête même si plusieurs appels échouent en même temps). */
 async function refreshAccessToken() {
-  if (!tokenStore.refresh) return false
-  refreshing ??= fetch('/api/auth/token/refresh/', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refresh: tokenStore.refresh }),
-  })
+  if (!session.exists) return false
+  refreshing ??= oneTabAtATime(() => fetch('/api/auth/session/', { method: 'POST', headers: AJAX }))
     .then(async (res) => {
       if (!res.ok) return false
-      tokenStore.save(await res.json())
+      accessToken = (await res.json()).access
       return true
     })
     .catch(() => false)
@@ -88,7 +103,8 @@ export async function apiFetch(path, { method = 'GET', body, auth = true, header
       headers: {
         Accept: 'application/json',
         ...(body !== undefined && !isForm && { 'Content-Type': 'application/json' }),
-        ...(auth && tokenStore.access && { Authorization: `Bearer ${tokenStore.access}` }),
+        ...AJAX,
+        ...(auth && accessToken && { Authorization: `Bearer ${accessToken}` }),
         ...headers,
       },
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
@@ -96,6 +112,8 @@ export async function apiFetch(path, { method = 'GET', body, auth = true, header
 
   let response
   try {
+    // Après un rechargement de page, la mémoire est vide : on reprend d'abord la session.
+    if (auth && !accessToken) await refreshAccessToken()
     response = await send()
     if (response.status === 401 && auth && (await refreshAccessToken())) {
       response = await send()

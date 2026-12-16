@@ -1,12 +1,14 @@
 from decimal import Decimal
 
 from django.core.validators import FileExtensionValidator
+from pypdf import PdfReader
 from rest_framework import serializers
 
 from assessments.models import Assessment
 from courses.models import Chapter, Course, CourseDocument
 
 MAX_PDF_SIZE = 10 * 1024 * 1024
+MAX_PDF_PAGES = 1000
 
 
 class ChapterSerializer(serializers.ModelSerializer):
@@ -38,6 +40,18 @@ class DocumentSerializer(serializers.ModelSerializer):
         file.seek(0)
         if head != b'%PDF-':
             raise serializers.ValidationError('Ce fichier n’est pas un PDF valide.')
+        # L'en-tête ne suffit pas : le document doit réellement s'ouvrir.
+        try:
+            reader = PdfReader(file)
+            pages = None if reader.is_encrypted and not reader.decrypt('') else len(reader.pages)
+        except Exception as exc:  # pypdf lève des erreurs très variées sur un fichier malformé
+            raise serializers.ValidationError('Ce PDF est illisible ou endommagé.') from exc
+        finally:
+            file.seek(0)
+        if pages is None:
+            raise serializers.ValidationError('Ce PDF est protégé par un mot de passe.')
+        if not 0 < pages <= MAX_PDF_PAGES:
+            raise serializers.ValidationError(f'Le PDF doit contenir entre 1 et {MAX_PDF_PAGES} pages.')
         return file
 
     def validate_chapter(self, chapter):

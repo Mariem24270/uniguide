@@ -156,6 +156,23 @@ class SubjectStudentsView(TeacherView):
         return Response({'subject': subject_info(subject), 'summary': summary, 'students': rows})
 
 
+class SubjectAgendaView(TeacherView):
+    """Évaluations du semestre, pour choisir une date sans surcharger les étudiants.
+
+    Pour les matières des autres enseignants, seuls le type, la matière et la date sont donnés.
+    """
+
+    def get(self, request, pk):
+        subject = get_object_or_404(self.subjects(), pk=pk)
+        rows = []
+        for a in Assessment.objects.filter(subject__semester=subject.semester_id).select_related('subject'):
+            row = {'date': a.assessment_date, 'kind': a.kind, 'subject': a.subject.name, 'own': a.subject_id == subject.id}
+            if row['own']:
+                row.update(id=a.id, title=a.title, weight=float(a.weight))
+            rows.append(row)
+        return Response(rows)
+
+
 # --- Cours, chapitres, documents ------------------------------------------------------------
 
 class CourseCreateView(TeacherView):

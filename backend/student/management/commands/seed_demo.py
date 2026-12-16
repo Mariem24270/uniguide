@@ -14,9 +14,10 @@ import random
 
 from datetime import date, timedelta
 
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import call_command
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
@@ -32,7 +33,6 @@ from student.demo_content import CATALOG, GENERIC
 INSTITUTION = 'Université Démo des Sciences'
 PROGRAM = 'Informatique'
 STUDENT_EMAIL = 'etudiant.demo@uniguide.test'
-STUDENT_PASSWORD = 'UniGuide-Demo-2026'
 TEACHER_EMAIL = 'enseignant.demo@uniguide.test'
 ADMIN_EMAIL = 'admin.demo@uniguide.test'
 CLASSMATES = [
@@ -71,6 +71,8 @@ class Command(BaseCommand):
         parser.add_argument('--reset', action='store_true', help='Supprime les données de démo avant de recréer.')
 
     def handle(self, *args, reset=False, **options):
+        if not settings.DEMO_PASSWORD:
+            raise CommandError('Comptes de démonstration refusés en production (définir DEMO_PASSWORD pour les autoriser).')
         call_command('seed_academics', verbosity=0)
         institution = Institution.objects.get(name=INSTITUTION)
         if reset:
@@ -84,7 +86,7 @@ class Command(BaseCommand):
         self._curate_notifications(User.objects.get(email=STUDENT_EMAIL))
         self.stdout.write(f'Lien d’invitation de démo (Ousmane Sow) : {self.invite_link}')
         self.stdout.write(self.style.SUCCESS(
-            f'Démo prête (mot de passe {STUDENT_PASSWORD}) : {STUDENT_EMAIL}, {TEACHER_EMAIL}, {ADMIN_EMAIL}'))
+            f'Démo prête (mot de passe {settings.DEMO_PASSWORD}) : {STUDENT_EMAIL}, {TEACHER_EMAIL}, {ADMIN_EMAIL}'))
 
     def _reset(self):
         for doc in CourseDocument.objects.filter(course__subject__semester__program__institution__name__contains='Démo'):
@@ -105,13 +107,13 @@ class Command(BaseCommand):
         year.save()
 
         admin_user = User.objects.create_user(
-            username='admin.demo', email=ADMIN_EMAIL, password=STUDENT_PASSWORD,
+            username='admin.demo', email=ADMIN_EMAIL, password=settings.DEMO_PASSWORD,
             first_name='Sidi', last_name='Mohamed', role=User.Role.ADMIN,
         )
         InstitutionManager.objects.create(user=admin_user, institution=institution, job_title='Responsable de la scolarité')
 
         teacher_user = User.objects.create_user(
-            username='enseignant.demo', email=TEACHER_EMAIL, password=STUDENT_PASSWORD,
+            username='enseignant.demo', email=TEACHER_EMAIL, password=settings.DEMO_PASSWORD,
             first_name='Awa', last_name='Diallo', role=User.Role.TEACHER,
         )
         teacher = Teacher.objects.create(user=teacher_user, institution=institution)
@@ -120,7 +122,7 @@ class Command(BaseCommand):
 
         # L'étudiant est créé avant les cours pour recevoir les notifications « nouveau cours ».
         student_user = User.objects.create_user(
-            username='etudiant.demo', email=STUDENT_EMAIL, password=STUDENT_PASSWORD,
+            username='etudiant.demo', email=STUDENT_EMAIL, password=settings.DEMO_PASSWORD,
             first_name='Lina', last_name='Démo', role=User.Role.STUDENT,
         )
         student = Student.objects.create(

@@ -7,6 +7,7 @@ import FormAlert from '../../components/forms/FormAlert'
 import TextField from '../../components/forms/TextField'
 import { Card, CardTitle, PageHeader } from '../../components/app/ui'
 import Button from '../../components/app/AppButton'
+import PasswordCard from './PasswordCard'
 import { levels } from '../../data/levels'
 
 function initialForm(user) {
@@ -88,6 +89,7 @@ export default function Profile() {
       </PageHeader>
 
       <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
+        <div className="space-y-4">
         {isStudent && s?.is_locked ? (
           <LockedStudentInfo user={user} />
         ) : (
@@ -162,12 +164,15 @@ export default function Profile() {
           </div>
         </form>
         )}
+        <PasswordCard />
+        </div>
 
         <aside className="space-y-4">
           <Card className="bg-brand text-white ring-0">
             <p className="text-[11.5px] font-medium uppercase tracking-wider text-cream/55">Connexion</p>
             <p className="mt-3 flex items-center gap-2 text-sm">
-              <Mail className="size-4 text-sun" /> E-mail et mot de passe
+              <Mail className={`size-4 ${user.has_password ? 'text-sun' : 'text-cream/35'}`} />
+              {user.has_password ? 'E-mail et mot de passe' : 'Sans mot de passe'}
             </p>
             <p className="mt-2 flex items-center gap-2 text-sm">
               <ShieldCheck className={`size-4 ${user.has_google ? 'text-sun' : 'text-cream/35'}`} />

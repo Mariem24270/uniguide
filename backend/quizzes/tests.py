@@ -197,12 +197,9 @@ class QuizTests(TestCase):
         self.assertEqual(res.status_code, 404)
         res, _ = self.generate(self.alice, course=self.empty_course.id)
         self.assertEqual(res.status_code, 400)
-        # Cours non publié : invisible pour l'étudiant, utilisable par son enseignant.
+        # Cours non publié : invisible pour l'étudiant.
         Course.objects.filter(pk=self.course.pk).update(is_published=False)
         self.assertEqual(self.generate(self.alice)[0].status_code, 404)
-        res, _ = self.generate(self.prof)
-        self.assertEqual(res.status_code, 202)
-        self.assertEqual(self.client_for(self.alice).get(f"/api/quizzes/{res.data['id']}/").status_code, 404)
 
     def test_limits_and_concurrency(self):
         self.add_rich_pdf()
@@ -268,32 +265,60 @@ class QuizTests(TestCase):
             self.assertTrue(x['explanation'])
         self.assertEqual(self.client_for(self.alice).get('/api/quizzes/').data['remaining_today'], 3)
 
+    def test_draft_is_saved_and_resumed(self):
+        self.add_rich_pdf()
+        res, _ = self.generate(self.alice)
+        url = f"/api/quizzes/{res.data['id']}/"
+        alice = self.client_for(self.alice)
+        self.assertEqual(alice.get(url).data['draft'], [])
+        saved = alice.put(f'{url}draft/', {'answers': [2, None, None]}, format='json')
+        self.assertEqual((saved.status_code, saved.data['answered']), (200, 1), saved.data)
+        shown = alice.get(url).data
+        self.assertEqual(shown['draft'], [[2], [], []])
+        self.assertIsNone(shown['score'])
+        self.assertNotIn('answers', shown['questions'][0])
+        row = alice.get('/api/quizzes/').data
+        self.assertEqual(row['quizzes'][0]['answered'], 1)
+        self.assertEqual(row['stats']['completed'], 0)
+        # Personne d'autre n'y touche ; un QCM corrigé n'est plus modifiable.
+        self.assertEqual(self.client_for(self.prof).put(f'{url}draft/', {'answers': [0]}, format='json').status_code, 404)
+        self.assertEqual(alice.put(f'{url}draft/', {'answers': [9]}, format='json').status_code, 400)
+        done = alice.post(f'{url}submit/', {'answers': [0, 0, 0]}, format='json').data
+        self.assertEqual(alice.put(f'{url}draft/', {'answers': [1, 1, 1]}, format='json').status_code, 409)
+        self.assertEqual(alice.get(url).data['score'], done['score'])
+
+    def test_retake_keeps_the_first_result(self):
+        self.add_rich_pdf()
+        res, _ = self.generate(self.alice)
+        first = Quiz.objects.get(pk=res.data['id'])
+        alice = self.client_for(self.alice)
+        self.assertEqual(alice.post(f'/api/quizzes/{first.id}/retake/').status_code, 409)  # pas encore terminé
+        alice.post(f'/api/quizzes/{first.id}/submit/', {'answers': [x['answers'] for x in first.questions]}, format='json')
+        self.assertEqual(self.client_for(self.prof).post(f'/api/quizzes/{first.id}/retake/').status_code, 404)
+        res = alice.post(f'/api/quizzes/{first.id}/retake/')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertNotIn('answers', res.data['questions'][0])
+        second = Quiz.objects.get(pk=res.data['id'])
+        self.assertIsNone(second.submitted_at)
+
+        def key(quiz):  # bonne réponse (texte) de chaque question, quel que soit le mélange
+            return {x['question']: {x['choices'][i] for i in x['answers']} for x in quiz.questions}
+        self.assertEqual(key(first), key(second))
+        first.refresh_from_db()
+        self.assertEqual(first.score, 3)
+        self.assertEqual(alice.get('/api/quizzes/').data['remaining_today'], 2)  # recommencer ne coûte rien
+
     def test_free_mode_needs_content(self):
         res, call = self.generate(self.alice, course=self.empty_course.id, engine='free')
         call.assert_not_called()
         self.assertEqual(res.status_code, 422)
-        self.assertIn('banque', res.data['detail'])
+        self.assertIn('texte', res.data['detail'])
 
-    def test_bank_is_managed_by_the_course_teacher_only(self):
+    def test_teachers_have_no_quiz_access(self):
         prof = self.client_for(self.prof)
-        body = {'course': self.course.id, 'chapter': self.chapter.id, 'question': 'Que fait break ?',
-                'choices': ['Sort de la boucle', 'Recommence', 'Plante'], 'answer': 0}
-        res = prof.post('/api/quizzes/bank/', body, format='json')
-        self.assertEqual(res.status_code, 201, res.data)
-        qid = res.data['id']
-        bad = prof.post('/api/quizzes/bank/', {**body, 'answer': 5}, format='json')
-        self.assertEqual(bad.status_code, 400)
-        dup = prof.post('/api/quizzes/bank/', {**body, 'choices': ['A', 'a']}, format='json')
-        self.assertEqual(dup.status_code, 400)
-        self.assertEqual(len(prof.get(f'/api/quizzes/bank/?course={self.course.id}').data), 1)
-        self.assertEqual(prof.patch(f'/api/quizzes/bank/{qid}/', {'answer': 1}, format='json').data['answer'], 1)
-        # Un étudiant ne peut ni lire (les réponses !) ni modifier la banque.
-        alice = self.client_for(self.alice)
-        self.assertEqual(alice.get(f'/api/quizzes/bank/?course={self.course.id}').status_code, 403)
-        self.assertEqual(alice.delete(f'/api/quizzes/bank/{qid}/').status_code, 403)
-        # Un enseignant d'un autre cours non plus.
-        self.assertEqual(prof.get(f'/api/quizzes/bank/?course={self.foreign.id}').status_code, 404)
-        self.assertEqual(prof.delete(f'/api/quizzes/bank/{qid}/').status_code, 204)
+        self.assertEqual(prof.get('/api/quizzes/').status_code, 403)
+        self.assertEqual(self.generate(self.prof)[0].status_code, 403)
+        self.assertEqual(prof.get(f'/api/quizzes/bank/?course={self.course.id}').status_code, 404)
 
     @override_settings(QUIZ_VERIFY=True)
     def test_wrong_answer_keys_are_rejected(self):

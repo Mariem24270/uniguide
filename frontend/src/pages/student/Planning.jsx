@@ -1,219 +1,174 @@
 import { motion } from 'framer-motion'
-import { BookOpen, CalendarCheck, Check, ListChecks, RefreshCw, Target } from 'lucide-react'
+import { ArrowRight, CalendarCheck, Clock } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router'
 import Button from '../../components/app/AppButton'
-import { EmptyState, ErrorState, PageHeader, PageSkeleton } from '../../components/app/ui'
+import { EmptyState, ErrorState, Skeleton } from '../../components/app/ui'
 import { useApi } from '../../hooks/useApi'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { apiFetch } from '../../lib/api'
+import { plural } from '../../lib/format'
+import { easeOutExpo } from '../../lib/motion'
 import { useToast } from '../../lib/toast'
+import AvailabilityDialog from './planning/AvailabilityDialog'
+import DayAgenda from './planning/DayAgenda'
+import SessionDialog from './planning/SessionDialog'
+import { dayLabel, sayTime, sessionTitle } from './planning/time'
+import WeekBalance from './planning/WeekBalance'
+import WeekGrid from './planning/WeekGrid'
+import { formatMinutes, kindStyle, sessionLink } from './sessions'
 
-const kindStyle = {
-  review: { icon: BookOpen, tone: 'bg-sage text-sage-600', cta: 'Ouvrir le cours' },
-  practice: { icon: ListChecks, tone: 'bg-honey/60 text-honey-600', cta: 'Faire un QCM' },
-  exam: { icon: Target, tone: 'bg-rose text-[#a8432f]', cta: 'Préparer' },
-}
-const budgets = [
-  { value: 45, label: '45 min' },
-  { value: 90, label: '1 h 30' },
-  { value: 135, label: '2 h 15' },
-  { value: 180, label: '3 h' },
-]
-const weekdays = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche']
-const dayFmt = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
+const rise = (i = 0) => ({
+  initial: { opacity: 0, y: 14 },
+  animate: { opacity: 1, y: 0 },
+  transition: { delay: i * 0.06, duration: 0.55, ease: easeOutExpo },
+})
 
-function sessionLink(s) {
-  if (s.kind === 'practice' && s.course) return `/etudiant/qcm?cours=${s.course.id}${s.chapter ? `&chapitre=${s.chapter.id}` : ''}`
-  if (s.course) return `/etudiant/cours/${s.course.id}`
-  return '/etudiant/diagnostic'
-}
-
+/** Emploi du temps de révision : la semaine réelle, heure par heure, ajustable par l'étudiant. */
 export default function Planning() {
   const { data, error, loading, reload } = useApi('/coach/planning/')
-  const [plan, setPlan] = useState(null)
-  const current = plan ?? data
-
-  return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <PageHeader eyebrow="Planning" title="Ton planning de révision">
-        Construit chaque jour à partir de tes évaluations à venir, de tes moyennes et des chapitres de tes cours. Chaque
-        séance explique pourquoi elle est proposée.
-      </PageHeader>
-      {loading && !current ? (
-        <PageSkeleton />
-      ) : error ? (
-        <ErrorState error={error} onRetry={reload} />
-      ) : current ? (
-        <PlanView plan={current} onPlan={setPlan} />
-      ) : null}
-    </div>
-  )
-}
-
-function PlanView({ plan, onPlan }) {
   const { toast } = useToast()
-  const [prefs, setPrefs] = useState(plan.preferences)
-  const [saving, setSaving] = useState(false)
-  const sessions = plan.sessions
-  const done = sessions.filter((s) => s.done).length
-  const days = groupByDay(sessions)
+  const wide = useMediaQuery('(min-width: 1024px)')
+  const [edited, setEdited] = useState(null)
+  const [openId, setOpenId] = useState(null)
+  const [settings, setSettings] = useState(false)
+  const plan = edited ?? data
+  const opened = plan?.sessions.find((s) => s.id === openId)
 
-  const savePrefs = async (next) => {
-    setPrefs(next)
-    setSaving(true)
-    try {
-      onPlan(await apiFetch('/coach/planning/', { method: 'POST', body: next }))
-      toast({ title: 'Planning recalculé', tone: 'success' })
-    } catch (err) {
-      toast({ title: 'Impossible de recalculer', description: err.message, tone: 'error' })
-    } finally {
-      setSaving(false)
-    }
-  }
+  const replace = (session) =>
+    setEdited((p) => ({
+      ...(p ?? plan),
+      sessions: (p ?? plan).sessions
+        .map((s) => (s.id === session.id ? session : s))
+        .sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`)),
+    }))
 
   const toggle = async (s) => {
-    const updated = { ...plan, sessions: sessions.map((x) => (x.id === s.id ? { ...x, done: !x.done } : x)) }
-    onPlan(updated)
+    replace({ ...s, done: !s.done })
     try {
       await apiFetch(`/coach/sessions/${s.id}/`, { method: 'PATCH', body: { done: !s.done } })
-      if (!s.done) toast({ title: 'Séance terminée, bravo !', tone: 'success' })
     } catch (err) {
-      onPlan(plan)
+      replace(s)
       toast({ title: 'Action impossible', description: err.message, tone: 'error' })
     }
   }
 
-  return (
-    <div className="space-y-5">
-      <section className="flex flex-wrap items-end justify-between gap-4 rounded-xl bg-white p-4 shadow-xs ring-1 ring-line sm:p-5">
-        <div className="flex flex-wrap items-end gap-5">
-          <div>
-            <p className="mb-1.5 text-[12.5px] font-medium text-ink">Temps de révision par jour</p>
-            <div className="inline-flex rounded-lg bg-canvas p-1 ring-1 ring-line">
-              {budgets.map((b) => (
-                <button
-                  key={b.value}
-                  type="button"
-                  disabled={saving}
-                  aria-pressed={prefs.minutes_per_day === b.value}
-                  onClick={() => savePrefs({ ...prefs, minutes_per_day: b.value })}
-                  className={`rounded-md px-3 py-1.5 text-[13px] transition ${
-                    prefs.minutes_per_day === b.value ? 'bg-white font-medium text-ink shadow-xs ring-1 ring-line' : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  {b.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <label className="block">
-            <span className="mb-1.5 block text-[12.5px] font-medium text-ink">Jour de repos</span>
-            <select
-              value={prefs.rest_day ?? ''}
-              disabled={saving}
-              onChange={(e) => savePrefs({ ...prefs, rest_day: e.target.value === '' ? null : Number(e.target.value) })}
-              className="h-9 rounded-lg bg-white pl-3 pr-8 text-[13px] ring-1 ring-line outline-none focus:ring-2 focus:ring-brand/30"
-            >
-              <option value="">Aucun</option>
-              {weekdays.map((d, i) => (
-                <option key={d} value={i}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="flex items-center gap-4">
-          <div className="text-right">
-            <p className="tabular text-lg font-semibold text-ink">
-              {done}/{sessions.length}
-            </p>
-            <p className="text-[12px] text-muted">séances faites cette semaine</p>
-          </div>
-          <Button variant="secondary" icon={RefreshCw} loading={saving} onClick={() => savePrefs(prefs)}>
-            Recalculer
-          </Button>
-        </div>
-      </section>
+  const move = async (s, to) => {
+    const next = await apiFetch(`/coach/sessions/${s.id}/`, { method: 'PATCH', body: to })
+    replace(next)
+    toast({ title: 'Séance déplacée', description: `${dayLabel(next.date, plan.today)} à ${sayTime(next.start)}`, tone: 'success' })
+  }
+  const drop = (s, to) => {
+    if (to.date === s.date && to.start === s.start) return
+    move(s, to).catch((err) => toast({ title: 'Déplacement impossible', description: err.message, tone: 'error' }))
+  }
 
-      {sessions.length === 0 ? (
+  const save = async (week) => {
+    setEdited(await apiFetch('/coach/planning/', { method: 'POST', body: { week } }))
+    toast({ title: 'Emploi du temps refait', tone: 'success' })
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-7 pb-10">
+      <motion.header {...rise(0)} className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5 pt-2">
+        <div className="max-w-2xl">
+          <h1 className="font-display text-[2rem] font-semibold leading-[1.08] text-ink sm:text-[2.6rem]">Ton emploi du temps</h1>
+          <p className="mt-3 text-[15px] leading-relaxed text-muted">
+            Tes révisions de la semaine, placées selon tes notes, tes chapitres fragiles et tes évaluations.
+          </p>
+        </div>
+        {plan && (
+          <Button variant="secondary" icon={Clock} onClick={() => setSettings(true)}>
+            Mes disponibilités
+          </Button>
+        )}
+      </motion.header>
+
+      {loading && !plan ? (
+        <div className="space-y-5" aria-busy="true" aria-label="Chargement">
+          <Skeleton className="h-24 rounded-2xl" />
+          <Skeleton className="h-[32rem] rounded-2xl" />
+        </div>
+      ) : error && !plan ? (
+        <ErrorState error={error} onRetry={reload} />
+      ) : !plan ? null : plan.sessions.length === 0 ? (
         <EmptyState icon={CalendarCheck} title="Rien à planifier pour l’instant">
-          Aucune matière n’est encore rattachée à ton semestre. Le planning se remplira dès que tes cours seront publiés.
+          Ton emploi du temps se remplira dès qu’un cours sera publié ou une évaluation programmée.
         </EmptyState>
       ) : (
-        <div className="space-y-5">
-          {days.map(([date, items], di) => (
-            <motion.section key={date} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: di * 0.03 }}>
-              <h2 className="mb-2 flex items-center gap-2 text-[13.5px] font-medium capitalize text-ink">
-                {date === plan.today ? 'Aujourd’hui' : dayFmt.format(new Date(`${date}T12:00:00`))}
-                <span className="text-[12px] font-normal normal-case text-subtle">
-                  {items.reduce((t, s) => t + s.minutes, 0)} min
-                </span>
-              </h2>
-              <ul className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-                {items.map((s) => (
-                  <SessionCard key={s.id} s={s} onToggle={() => toggle(s)} />
-                ))}
-              </ul>
-            </motion.section>
-          ))}
-        </div>
+        <>
+          <motion.div {...rise(1)}>
+            <NextSession plan={plan} onToggle={toggle} />
+          </motion.div>
+          {plan.missed_yesterday > 0 && (
+            <p className="text-[13.5px] text-muted">
+              {plural(plan.missed_yesterday, 'séance non faite', 'séances non faites')} hier. Pas de souci, la semaine a été recalculée.
+            </p>
+          )}
+          <motion.div {...rise(2)} className="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-line">
+            {wide ? (
+              <WeekGrid plan={plan} onOpen={(s) => setOpenId(s.id)} onMove={drop} />
+            ) : (
+              <DayAgenda plan={plan} onOpen={(s) => setOpenId(s.id)} onToggle={toggle} />
+            )}
+          </motion.div>
+          {wide && <p className="-mt-3 text-[13px] text-subtle">Fais glisser une séance pour la déplacer, ou clique dessus pour l’ouvrir.</p>}
+          <motion.div {...rise(3)} className="pt-3">
+            <WeekBalance plan={plan} />
+          </motion.div>
+        </>
       )}
-      {plan.last_week.planned > 0 && (
-        <p className="text-[12.5px] text-subtle">
-          La semaine dernière : {plan.last_week.done} séance(s) faite(s) sur {plan.last_week.planned}.
-        </p>
-      )}
+
+      {opened && <SessionDialog key={opened.id} session={opened} plan={plan} onClose={() => setOpenId(null)} onToggle={toggle} onMove={move} />}
+      {settings && <AvailabilityDialog week={plan.preferences.week} onClose={() => setSettings(false)} onSave={save} />}
     </div>
   )
 }
 
-function SessionCard({ s, onToggle }) {
-  const k = kindStyle[s.kind]
-  const Icon = k.icon
+/** La prochaine séance à faire, et l'avancement réel de la semaine. */
+function NextSession({ plan, onToggle }) {
+  const next = plan.sessions.find((s) => !s.done)
+  const total = plan.sessions.reduce((t, s) => t + s.minutes, 0)
+  const done = plan.sessions.filter((s) => s.done).reduce((t, s) => t + s.minutes, 0)
   return (
-    <li className={`flex gap-3 rounded-xl bg-white p-3.5 ring-1 transition ${s.done ? 'ring-line opacity-60' : 'shadow-xs ring-line'}`}>
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={s.done}
-        aria-label={s.done ? 'Marquer comme non faite' : 'Marquer comme faite'}
-        onClick={onToggle}
-        className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-md ring-1 transition ${
-          s.done ? 'bg-brand text-white ring-brand' : 'bg-white ring-line-strong hover:ring-brand'
-        }`}
-      >
-        {s.done && <Check className="size-3.5" />}
-      </button>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${k.tone}`}>
-            <Icon className="size-3" /> {s.kind_label}
-          </span>
-          <span className="tabular text-[11.5px] text-subtle">{s.minutes} min</span>
-        </div>
-        <p className={`mt-1.5 truncate text-[14px] font-medium text-ink ${s.done ? 'line-through' : ''}`}>{s.subject.name}</p>
-        {s.chapter && (
-          <p className="truncate text-[12.5px] text-muted">
-            Chapitre {s.chapter.order} — {s.chapter.title}
+    <section aria-label="Prochaine séance" className="flex flex-col gap-6 rounded-2xl bg-brand p-5 text-white shadow-pop sm:p-7 lg:flex-row lg:items-center lg:justify-between">
+      {next ? (
+        <div className="flex min-w-0 flex-1 flex-col gap-5 sm:flex-row sm:items-center">
+          <p className="shrink-0 sm:w-36">
+            <span className="block text-[2.6rem] font-medium leading-none tracking-tight tabular-nums text-sun">{next.start}</span>
+            <span className="mt-1.5 block text-[13.5px] text-cream/70 first-letter:uppercase">{dayLabel(next.date, plan.today)}</span>
           </p>
-        )}
-        {s.reason && <p className="mt-1 text-[12px] text-subtle">{s.reason}</p>}
-        {!s.done && (
-          <Link to={sessionLink(s)} className="mt-2 inline-block text-[12.5px] font-medium text-brand hover:underline">
-            {k.cta} →
-          </Link>
-        )}
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[1.35rem] font-semibold leading-tight tracking-tight">{sessionTitle(next)}</h2>
+            <p className="mt-1 text-[14px] text-cream/75">
+              {next.kind_label}, {next.subject.name}
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+            <Button
+              to={sessionLink(next)}
+              className="h-11! bg-sun! px-5! text-[14px]! font-semibold! text-forest-900! hover:bg-[#f7e594]!"
+            >
+              {kindStyle[next.kind].cta} <ArrowRight className="size-4" />
+            </Button>
+            <button type="button" onClick={() => onToggle(next)} className="text-[13.5px] font-medium text-cream/75 transition hover:text-white">
+              C’est fait
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div>
+          <h2 className="text-[1.35rem] font-semibold tracking-tight">Toutes tes séances sont faites</h2>
+          <p className="mt-1 text-[14px] text-cream/75">Demain, l’emploi du temps ajoutera la suite.</p>
+        </div>
+      )}
+      <div className="shrink-0 border-t border-cream/15 pt-5 lg:w-44 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
+        <p className="text-[13.5px] text-cream/75">
+          <span className="font-medium text-white">{formatMinutes(done)}</span> sur {formatMinutes(total)}
+        </p>
+        <div aria-hidden="true" className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-cream/18">
+          <motion.div initial={false} animate={{ width: `${(done / total) * 100}%` }} transition={{ duration: 0.6, ease: easeOutExpo }} className="h-full rounded-full bg-sun" />
+        </div>
       </div>
-    </li>
+    </section>
   )
-}
-
-function groupByDay(sessions) {
-  const map = new Map()
-  for (const s of sessions) {
-    if (!map.has(s.date)) map.set(s.date, [])
-    map.get(s.date).push(s)
-  }
-  return [...map.entries()]
 }

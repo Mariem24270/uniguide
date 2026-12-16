@@ -1,5 +1,7 @@
 """Outils d'accompagnement de l'étudiant : assistant de cours, planning de révision."""
 
+from datetime import time
+
 from django.db import models
 
 
@@ -35,12 +37,18 @@ class Message(models.Model):
         verbose_name = 'message'
 
 
+def default_week():
+    return [{'start': '18:00', 'minutes': 90} for _ in range(7)]
+
+
 class StudyPreference(models.Model):
     """Disponibilités de l'étudiant pour le planning de révision."""
 
     student = models.OneToOneField('accounts.Student', on_delete=models.CASCADE, related_name='study_preference')
-    minutes_per_day = models.PositiveSmallIntegerField('minutes par jour', default=90)
-    rest_day = models.PositiveSmallIntegerField('jour de repos (0 = lundi)', null=True, blank=True)
+    # Du lundi au dimanche : [{'start': '18:00', 'minutes': 90}, …] ; 0 minute = jour de repos.
+    week = models.JSONField('disponibilités', default=default_week)
+    # Empreinte des données utilisées : si une note ou une évaluation change, le planning est recalculé.
+    signature = models.CharField(max_length=64, blank=True, editable=False)
 
 
 class StudySession(models.Model):
@@ -57,12 +65,14 @@ class StudySession(models.Model):
     course = models.ForeignKey('courses.Course', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     chapter = models.ForeignKey('courses.Chapter', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.REVIEW)
+    start = models.TimeField('heure', default=time(18))
     minutes = models.PositiveSmallIntegerField(default=45)
     reason = models.CharField('pourquoi', max_length=200, blank=True)
     done = models.BooleanField(default=False)
     done_at = models.DateTimeField(null=True, blank=True)
+    pinned = models.BooleanField('déplacée par l’étudiant', default=False)
     order = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
-        ordering = ['date', 'order', 'id']
+        ordering = ['date', 'start', 'order', 'id']
         verbose_name = 'séance de révision'

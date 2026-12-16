@@ -6,12 +6,12 @@ from .models import InstitutionManager, Invitation, Student, Teacher, User
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    list_display = ['email', 'first_name', 'last_name', 'role', 'has_google', 'is_active']
+    list_display = ['email', 'first_name', 'last_name', 'role', 'has_google', 'email_verified', 'is_active']
     list_filter = ['role', 'is_active', 'is_staff']
     search_fields = ['email', 'first_name', 'last_name']
     ordering = ['email']
     readonly_fields = ['google_sub', 'last_login', 'date_joined']
-    fieldsets = BaseUserAdmin.fieldsets + (('UniGuide', {'fields': ('role', 'google_sub')}),)
+    fieldsets = BaseUserAdmin.fieldsets + (('UniGuide', {'fields': ('role', 'google_sub', 'email_verified')}),)
 
     @admin.display(boolean=True, description='Google')
     def has_google(self, obj):

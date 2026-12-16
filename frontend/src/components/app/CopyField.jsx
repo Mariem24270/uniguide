@@ -15,18 +15,18 @@ export default function CopyField({ value, label = 'Lien' }) {
   }
   return (
     <div>
-      <p className="mb-1.5 text-sm font-bold">{label}</p>
+      <p className="mb-1.5 text-[13px] font-medium">{label}</p>
       <div className="flex gap-2">
         <input
           readOnly
           value={value}
           onFocus={(e) => e.target.select()}
-          className="min-w-0 flex-1 rounded-xl bg-cream px-4 py-3 font-mono text-xs ring-1 ring-line outline-none"
+          className="min-w-0 flex-1 rounded-lg bg-canvas px-3.5 py-2.5 font-mono text-xs ring-1 ring-line outline-none focus:ring-2 focus:ring-brand/30"
         />
         <button
           type="button"
           onClick={copy}
-          className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-forest-900 px-4 text-sm font-bold text-cream"
+          className="btn-primary h-auto"
         >
           {copied ? <Check className="size-4 text-sun" /> : <Copy className="size-4" />}
           {copied ? 'Copié' : 'Copier'}

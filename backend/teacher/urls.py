@@ -9,6 +9,7 @@ urlpatterns = [
     path('subjects/', views.SubjectListView.as_view()),
     path('subjects/<int:pk>/', views.SubjectDetailView.as_view()),
     path('subjects/<int:pk>/students/', views.SubjectStudentsView.as_view()),
+    path('subjects/<int:pk>/agenda/', views.SubjectAgendaView.as_view()),
     path('courses/', views.CourseCreateView.as_view()),
     path('courses/<int:pk>/', views.CourseDetailView.as_view()),
     path('courses/<int:pk>/chapters/', views.ChapterCreateView.as_view()),

@@ -1,3 +1,5 @@
+import uuid
+
 from django.core.validators import FileExtensionValidator
 from django.db import models
 from django.utils import timezone
@@ -43,6 +45,11 @@ class Chapter(models.Model):
         return f'{self.order_number}. {self.title}'
 
 
+def document_path(instance, filename):
+    """Nom aléatoire : le nom d'origine n'apparaît jamais sur le disque (le titre est gardé en base)."""
+    return f'courses/{timezone.now():%Y/%m}/{uuid.uuid4().hex}.pdf'
+
+
 class CourseDocument(models.Model):
     """Fichier PDF d'un cours, éventuellement rattaché à un chapitre (COURSE_DOCUMENT)."""
 
@@ -51,7 +58,7 @@ class CourseDocument(models.Model):
     title = models.CharField('titre', max_length=200)
     file = models.FileField(
         'fichier',
-        upload_to='courses/%Y/%m/',
+        upload_to=document_path,
         validators=[FileExtensionValidator(['pdf'])],
     )
     file_type = models.CharField('type', max_length=20, default='pdf')

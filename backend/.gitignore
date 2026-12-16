@@ -2,5 +2,9 @@
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
+staticfiles/
 db.sqlite3
 media/
+emails/

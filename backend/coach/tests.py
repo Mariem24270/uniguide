@@ -15,6 +15,8 @@ from assessments.services import record_grade
 from courses.models import Chapter, Course, CourseDocument
 from courses.simple_pdf import build_pdf
 
+from quizzes.models import Quiz
+
 from .models import Conversation, StudySession
 
 MEDIA = tempfile.mkdtemp()
@@ -98,7 +100,7 @@ class CoachTests(TestCase):
         data = self.client.get('/api/coach/planning/').data
         sessions = data['sessions']
         self.assertTrue(sessions)
-        self.assertEqual(data['preferences']['minutes_per_day'], 90)
+        self.assertEqual(data['preferences']['week'][0], {'start': '18:00', 'minutes': 90})
         today = [s for s in sessions if s['date'] == timezone.localdate()]
         self.assertEqual(len(today), 2)
         # Évaluation de maths dans 2 jours : préparation dès aujourd'hui, et la matière faible (algo) aussi
@@ -118,11 +120,68 @@ class CoachTests(TestCase):
         first = sessions[0]
         res = self.client.patch(f"/api/coach/sessions/{first['id']}/", {'done': True}, format='json')
         self.assertTrue(res.data['done'])
-        res = self.client.post('/api/coach/planning/', {'minutes_per_day': 45, 'rest_day': None}, format='json')
+        res = self.client.post('/api/coach/planning/', {'week': [{'start': '17:00', 'minutes': 45}] * 7}, format='json')
         self.assertEqual(res.status_code, 200)
         self.assertTrue(StudySession.objects.filter(pk=first['id'], done=True).exists())
         today = [s for s in res.data['sessions'] if s['date'] == timezone.localdate()]
         self.assertEqual(len(today), 1)  # 45 min/jour → 1 séance (celle déjà faite)
+
+    def test_weak_chapter_comes_first_and_diagnosis_agrees(self):
+        teacher = User.objects.get(username='t')
+        day = timezone.localdate() - timedelta(days=5)
+        for chapter, score in ((self.ch1, 16), (self.ch2, 5)):
+            a = Assessment.objects.create(subject=self.algo, title=f'TP {chapter.title}', max_score=20, chapter=chapter,
+                                          assessment_date=day)
+            record_grade(assessment=a, student=self.student, score=score, modified_by=teacher)
+        sessions = self.client.get('/api/coach/planning/').data['sessions']
+        algo = [s for s in sessions if s['subject']['name'] == 'Algo']
+        self.assertEqual(algo[0]['chapter']['title'], 'while')
+        self.assertIn('5/20', algo[0]['reason'])
+        report = self.client.get('/api/student/diagnosis/').data
+        action = report['actions'][0]
+        self.assertEqual(action['chapter']['title'], 'while')
+        self.assertEqual(action['session']['date'], algo[0]['date'])
+        row = next(r for r in report['subjects'] if r['name'] == 'Algo')
+        self.assertEqual([(c['title'], c['status']) for c in row['map']], [('for', 'strong'), ('while', 'priority')])
+        self.assertEqual(row['weight'], 3.0)
+        self.assertEqual([a['title'] for a in report['to_come']], ['DS Maths'])
+
+    def test_quiz_feeds_the_map_without_becoming_a_grade(self):
+        Quiz.objects.create(owner=self.student.user, course=self.course, chapter=self.ch2, title='x', status='ready',
+                            questions=[{}, {}, {}, {}], score=1, submitted_at=timezone.now())
+        row = next(r for r in self.client.get('/api/student/diagnosis/').data['subjects'] if r['name'] == 'Algo')
+        cell = next(c for c in row['map'] if c['title'] == 'while')
+        self.assertEqual((cell['source'], cell['status'], cell['quiz']['last']), ('quiz', 'priority', 25))
+        self.assertEqual(row['average'], 7.0)
+
+    def test_move_session_is_kept_and_conflicts_are_refused(self):
+        sessions = self.client.get('/api/coach/planning/').data['sessions']
+        first, second = sessions[0], sessions[1]
+        url = f"/api/coach/sessions/{first['id']}/"
+        clash = self.client.patch(url, {'date': second['date'], 'start': second['start']}, format='json')
+        self.assertEqual(clash.status_code, 400)
+        far = timezone.localdate() + timedelta(days=9)
+        self.assertEqual(self.client.patch(url, {'date': far}, format='json').status_code, 400)
+        target = timezone.localdate() + timedelta(days=3)
+        moved = self.client.patch(url, {'date': target, 'start': '08:30'}, format='json')
+        self.assertEqual((moved.status_code, moved.data['end'], moved.data['pinned']), (200, '09:15', True))
+        self.client.post('/api/coach/planning/', {'week': [{'start': '20:00', 'minutes': 90}] * 7}, format='json')
+        kept = StudySession.objects.get(pk=first['id'])
+        self.assertEqual((kept.date, kept.start.hour), (target, 8))
+        self.assertEqual(StudySession.objects.filter(student=self.student, date=target).count(), 2)
+
+    def test_plan_adapts_to_new_assessment_and_rejects_bad_week(self):
+        ids = [s['id'] for s in self.client.get('/api/coach/planning/').data['sessions']]
+        self.assertEqual(ids, [s['id'] for s in self.client.get('/api/coach/planning/').data['sessions']])
+        Assessment.objects.create(subject=self.algo, title='Examen Algo', max_score=20,
+                                  assessment_date=timezone.localdate() + timedelta(days=5))
+        data = self.client.get('/api/coach/planning/').data
+        self.assertTrue(any('Examen Algo' in s['reason'] for s in data['sessions']))
+        self.assertEqual([e['title'] for e in data['exams']], ['DS Maths', 'Examen Algo'])
+        rest = [{'start': '18:00', 'minutes': 0}] * 7
+        late = [{'start': '23:00', 'minutes': 90}] * 7
+        for week in (rest, late, rest[:3]):
+            self.assertEqual(self.client.post('/api/coach/planning/', {'week': week}, format='json').status_code, 400)
 
     def test_progress(self):
         data = self.client.get('/api/coach/progress/').data

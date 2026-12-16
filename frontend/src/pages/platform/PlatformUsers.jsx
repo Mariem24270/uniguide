@@ -33,7 +33,14 @@ export default function PlatformUsers() {
   const [link, setLink] = useState(null)
 
   const newLink = async (u) => {
-    if (!(await confirm(`Générer un nouveau lien d’invitation pour ${u.email} ? L’ancien lien ne fonctionnera plus.`))) return
+    const ok = await confirm({
+      title: 'Créer un nouveau lien d’invitation ?',
+      item: { title: `${u.first_name} ${u.last_name}`.trim() || u.email, meta: u.email },
+      description: 'L’ancien lien cessera de fonctionner immédiatement.',
+      confirmLabel: 'Créer le lien',
+      icon: Link2,
+    })
+    if (!ok) return
     setActionError('')
     try {
       const { invite_url } = await apiFetch(`/superadmin/users/${u.id}/invitation/`, { method: 'POST' })
@@ -44,7 +51,18 @@ export default function PlatformUsers() {
   }
 
   const toggle = async (u) => {
-    if (u.is_active && !(await confirm(`Désactiver le compte de ${u.email} ? Il ne pourra plus se connecter.`))) return
+    if (
+      u.is_active &&
+      !(await confirm({
+        title: 'Désactiver ce compte ?',
+        item: { title: `${u.first_name} ${u.last_name}`.trim() || u.email, meta: u.email },
+        description: 'Cette personne ne pourra plus se connecter. Vous pourrez réactiver le compte à tout moment.',
+        confirmLabel: 'Désactiver',
+        icon: Power,
+        danger: true,
+      }))
+    )
+      return
     setActionError('')
     try {
       await apiFetch(`/superadmin/users/${u.id}/`, { method: 'PATCH', body: { is_active: !u.is_active } })
@@ -181,6 +199,7 @@ export default function PlatformUsers() {
       <Dialog
         open={Boolean(link)}
         onClose={() => setLink(null)}
+        icon={Link2}
         title="Lien d’invitation"
         description={
           link

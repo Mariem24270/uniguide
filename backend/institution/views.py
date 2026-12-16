@@ -1,6 +1,7 @@
 from django.db.models import Count, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.fields import BooleanField
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -61,7 +62,7 @@ class OverviewView(InstitutionView):
                 'students': Student.objects.enrolled().filter(program__institution=inst).count(),
                 'pending_students': Student.objects.filter(
                     program__institution=inst, enrollment_status=Student.Enrollment.PENDING,
-                    user__is_active=True).count(),
+                    user__is_active=True, user__email_verified=True).count(),
                 'pending_invitations': pending,
                 'unassigned_subjects': unassigned,
             },
@@ -189,7 +190,7 @@ class TeacherDetailView(TeacherListView):
             if value:
                 setattr(user, field, value[:150])
         if 'is_active' in request.data:
-            user.is_active = bool(request.data['is_active'])
+            user.is_active = BooleanField().run_validation(request.data['is_active'])
         user.save()
         return Response(TeacherSerializer(self.queryset().get(pk=pk), context=self.ctx()).data)
 
@@ -236,7 +237,7 @@ class AssignmentDetailView(InstitutionView):
 class StudentListView(InstitutionView):
     def get(self, request):
         qs = (
-            Student.objects.filter(program__institution=self.institution)
+            Student.objects.filter(program__institution=self.institution, user__email_verified=True)
             .select_related('user', 'program', 'semester')
             .order_by('user__last_name', 'user__first_name')
         )
@@ -263,7 +264,8 @@ class StudentEnrollmentView(InstitutionView):
     def post(self, request, pk):
         student = get_object_or_404(
             Student.objects.select_related('user', 'program__institution', 'semester'),
-            pk=pk, program__institution=self.institution)
+            pk=pk, program__institution=self.institution,
+            user__email_verified=True)
         serializer = EnrollmentDecisionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -279,7 +281,8 @@ class StudentDetailView(InstitutionView):
 
     def patch(self, request, pk):
         student = get_object_or_404(
-            Student.objects.select_related('user', 'program', 'semester'), pk=pk, program__institution=self.institution)
+            Student.objects.select_related('user', 'program', 'semester'), pk=pk, program__institution=self.institution,
+            user__email_verified=True)
         serializer = StudentEditSerializer(data=request.data, context={'student': student, 'institution': self.institution})
         serializer.is_valid(raise_exception=True)
         serializer.save()

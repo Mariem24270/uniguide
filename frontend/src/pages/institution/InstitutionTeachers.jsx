@@ -1,8 +1,9 @@
-import { BookOpen, Link2, Plus, Power, Search, UserPlus, Users } from 'lucide-react'
+import { BookOpen, Check, Link2, Plus, Power, Search, UserPlus, Users } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import Avatar from '../../components/app/Avatar'
 import CopyField from '../../components/app/CopyField'
 import Dialog from '../../components/app/Dialog'
+import DialogFooter from '../../components/app/DialogFooter'
 import { EmptyState, ErrorState, PageHeader, PageSkeleton } from '../../components/app/ui'
 import CreateClassDialog from '../../components/institution/CreateClassDialog'
 import FormAlert from '../../components/forms/FormAlert'
@@ -105,7 +106,8 @@ function InviteDialog({ open, onClose, subjects, onCreated }) {
     <Dialog
       open={open}
       onClose={close}
-      size="max-w-2xl"
+      size="sm:max-w-2xl"
+      icon={created ? Check : UserPlus}
       title={created ? 'Compte créé' : 'Inviter un enseignant'}
       description={
         created
@@ -119,9 +121,9 @@ function InviteDialog({ open, onClose, subjects, onCreated }) {
           <p className="text-sm text-muted">
             Il peut aussi se connecter directement avec Google, s’il utilise l’adresse {created.email}.
           </p>
-          <Button type="button" variant="dark" onClick={close}>
-            Terminé
-          </Button>
+          <DialogFooter>
+            <Button onClick={close}>Terminé</Button>
+          </DialogFooter>
         </div>
       ) : (
         <form onSubmit={submit} noValidate className="space-y-4">
@@ -138,13 +140,18 @@ function InviteDialog({ open, onClose, subjects, onCreated }) {
             error={errors.email}
           />
           <div>
-            <p className="mb-1.5 text-sm font-bold">Matières enseignées (facultatif)</p>
+            <p className="mb-1.5 text-[13px] font-medium">Matières enseignées (facultatif)</p>
             <SubjectPicker subjects={subjects} value={form.subjects} onChange={(v) => setForm({ ...form, subjects: v })} />
             {errors.subjects && <p className="mt-1.5 text-sm font-semibold text-danger">{errors.subjects}</p>}
           </div>
-          <Button type="submit" variant="dark" loading={saving}>
-            Créer le compte et le lien
-          </Button>
+          <DialogFooter>
+            <Button variant="secondary" onClick={close}>
+              Annuler
+            </Button>
+            <Button type="submit" loading={saving}>
+              Créer le compte et le lien
+            </Button>
+          </DialogFooter>
         </form>
       )}
     </Dialog>
@@ -178,7 +185,8 @@ function AssignDialog({ teacher, subjects, onClose, onChanged, onCreateClass }) 
     <Dialog
       open
       onClose={onClose}
-      size="max-w-2xl"
+      size="sm:max-w-2xl"
+      icon={BookOpen}
       title={`Matières de ${teacher.first_name} ${teacher.last_name}`}
       description="Pour l’année en cours. Un enseignant ne gère que les matières qui lui sont affectées."
     >
@@ -189,12 +197,7 @@ function AssignDialog({ teacher, subjects, onClose, onChanged, onCreateClass }) 
           seront créées en même temps.
         </p>
       )}
-      <div className="mb-3 flex justify-end">
-        <button type="button" className="btn-primary" onClick={onCreateClass}>
-          <Plus className="size-4" /> Créer une nouvelle classe
-        </button>
-      </div>
-      <ul className="max-h-[26rem] space-y-1.5 overflow-y-auto">
+      <ul className="space-y-1.5">
         {subjects.map((s) => {
           const on = assigned.has(s.id)
           return (
@@ -205,11 +208,11 @@ function AssignDialog({ teacher, subjects, onClose, onChanged, onCreateClass }) 
                 disabled={busy !== null}
                 aria-pressed={on}
                 className={`flex w-full items-center gap-3 rounded-xl px-4 py-2.5 text-left text-sm ring-1 transition disabled:opacity-60 ${
-                  on ? 'bg-mint/50 ring-forest-500' : 'bg-white ring-line hover:bg-forest-900/3'
+                  on ? 'bg-sage ring-brand/40' : 'bg-white ring-line hover:bg-canvas hover:ring-line-strong'
                 }`}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block font-bold">{s.name}</span>
+                  <span className="block font-medium">{s.name}</span>
                   <span className="text-xs text-muted">
                     {s.program_name} · {s.semester_name}
                     {s.teachers.filter((t) => t.id !== teacher.id).length > 0 &&
@@ -224,6 +227,12 @@ function AssignDialog({ teacher, subjects, onClose, onChanged, onCreateClass }) 
           )
         })}
       </ul>
+      <DialogFooter>
+        <Button variant="secondary" icon={Plus} onClick={onCreateClass}>
+          Créer une classe
+        </Button>
+        <Button onClick={onClose}>Terminé</Button>
+      </DialogFooter>
     </Dialog>
   )
 }
@@ -258,7 +267,18 @@ function TeachersContent() {
 
   const toggleActive = async (t) => {
     const disable = t.status !== 'disabled'
-    if (disable && !(await confirm(`Désactiver le compte de ${t.first_name} ${t.last_name} ? Il ne pourra plus se connecter.`))) return
+    if (
+      disable &&
+      !(await confirm({
+        title: 'Désactiver ce compte ?',
+        item: { title: `${t.first_name} ${t.last_name}`, meta: t.email },
+        description: 'Cette personne ne pourra plus se connecter. Vous pourrez réactiver le compte à tout moment.',
+        confirmLabel: 'Désactiver',
+        icon: Power,
+        danger: true,
+      }))
+    )
+      return
     setActionError(null)
     try {
       await apiFetch(`/institution/teachers/${t.id}/`, { method: 'PATCH', body: { is_active: !disable } })
@@ -405,6 +425,7 @@ function TeachersContent() {
       <Dialog
         open={Boolean(link)}
         onClose={() => setLink(null)}
+        icon={Link2}
         title="Nouveau lien d’invitation"
         description={link ? `L’ancien lien de ${link.teacher.first_name} ${link.teacher.last_name} ne fonctionne plus. Celui-ci est valable 7 jours.` : ''}
       >

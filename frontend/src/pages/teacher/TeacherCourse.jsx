@@ -1,4 +1,4 @@
-import { ArrowLeft, Eye, EyeOff, FileText, FolderInput, Library, LoaderCircle, Pencil, Plus, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, Eye, EyeOff, FileText, FolderInput, LoaderCircle, Pencil, Plus, Send, Trash2, Upload } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { Card, EmptyState, ErrorState, PageSkeleton } from '../../components/app/ui'
@@ -9,7 +9,7 @@ import PdfViewer from '../../components/student/PdfViewer'
 import Button from '../../components/app/AppButton'
 import { useApi } from '../../hooks/useApi'
 import { apiFetch } from '../../lib/api'
-import { formatSize } from '../../lib/format'
+import { formatSize, plural } from '../../lib/format'
 import { useConfirm } from '../../lib/confirm'
 import { useToast } from '../../lib/toast'
 import ActionMenu from '../../components/classroom/ActionMenu'
@@ -67,7 +67,14 @@ function DocumentItem({ doc, onOpen, onDeleted, chapters = [] }) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const remove = async () => {
-    if (!(await confirm(`Supprimer « ${doc.title} » ? Les étudiants n’y auront plus accès.`))) return
+    const ok = await confirm({
+      title: 'Supprimer ce document ?',
+      item: { title: doc.title },
+      description: 'Le PDF sera effacé et les étudiants n’y auront plus accès.',
+      confirmLabel: 'Supprimer le document',
+      danger: true,
+    })
+    if (!ok) return
     setBusy(true)
     try {
       await apiFetch(`/teacher/documents/${doc.id}/`, { method: 'DELETE' })
@@ -142,13 +149,20 @@ function ChapterBlock({ chapter, docs, courseId, onChanged, onOpen, chapters }) 
     }
   }
   const remove = async () => {
-    if (!(await confirm(`Supprimer le chapitre « ${chapter.title} » ? Ses PDF resteront dans « Autres documents ».`))) return
+    const ok = await confirm({
+      title: 'Supprimer ce chapitre ?',
+      item: { title: chapter.title },
+      description: 'Seul le chapitre disparaît : ses PDF restent dans « Autres documents ».',
+      confirmLabel: 'Supprimer le chapitre',
+      danger: true,
+    })
+    if (!ok) return
     await apiFetch(`/teacher/chapters/${chapter.id}/`, { method: 'DELETE' }).catch(() => {})
     onChanged()
   }
 
   return (
-    <Card className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+    <Card className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <div className="flex gap-4">
         <span className="w-12 shrink-0 tabular text-3xl font-medium leading-none text-sun-600">
           {String(chapter.order_number).padStart(2, '0')}
@@ -225,7 +239,20 @@ function CourseEditor({ course, reload }) {
   }
 
   const togglePublish = async () => {
-    if (!course.is_published && !(await confirm('Publier ce cours ? Les étudiants du semestre seront notifiés.'))) return
+    if (
+      !course.is_published &&
+      !(await confirm({
+        title: 'Publier ce cours ?',
+        item: { title: course.title, meta: course.subject_name },
+        details: [
+          `Les étudiants verront ${plural(course.chapters.length, 'chapitre')} et ${plural(course.documents.length, 'PDF', 'PDF')}.`,
+          'Ils recevront une notification.',
+        ],
+        confirmLabel: 'Publier le cours',
+        icon: Send,
+      }))
+    )
+      return
     patch({ is_published: !course.is_published })
   }
 
@@ -243,7 +270,21 @@ function CourseEditor({ course, reload }) {
   }
 
   const removeCourse = async () => {
-    if (!(await confirm('Supprimer définitivement ce cours, ses chapitres et ses PDF ?'))) return
+    const ok = await confirm({
+      title: 'Supprimer définitivement ce cours ?',
+      item: { title: course.title, meta: course.subject_name },
+      description: 'Cette action est irréversible. Seront effacés :',
+      details: [
+        course.chapters.length > 0 && plural(course.chapters.length, 'chapitre'),
+        course.documents.length > 0 && plural(course.documents.length, 'document PDF', 'documents PDF'),
+        'les QCM des étudiants sur ce cours',
+        'les commentaires et les conversations liés à ce cours',
+      ],
+      confirmLabel: 'Supprimer le cours',
+      cancelLabel: 'Garder le cours',
+      danger: true,
+    })
+    if (!ok) return
     await apiFetch(`/teacher/courses/${course.id}/`, { method: 'DELETE' })
     navigate(`/enseignant/classes/${course.subject}?onglet=travaux`, { replace: true })
   }
@@ -254,7 +295,7 @@ function CourseEditor({ course, reload }) {
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-start gap-4 rounded-xl bg-brand p-6 text-white sm:p-7">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
           <p className="text-[11.5px] font-medium uppercase tracking-wider text-sun">{course.subject_name}</p>
           <h1 className="mt-2 font-display text-3xl font-bold tracking-tight">{course.title}</h1>
           <p className="mt-2 text-sm text-cream/65">
@@ -274,20 +315,6 @@ function CourseEditor({ course, reload }) {
           {course.is_published ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
           {course.is_published ? 'Repasser en brouillon' : 'Publier le cours'}
         </button>
-        {course.documents?.length > 0 && (
-          <Link
-            to={`/enseignant/qcm?cours=${course.id}`}
-            className="inline-flex items-center gap-2 rounded-full bg-cream/10 px-5 py-2.5 text-sm font-bold text-cream ring-2 ring-cream/25 hover:bg-cream/15"
-          >
-            <Sparkles className="size-4" /> Tester un QCM
-          </Link>
-        )}
-        <Link
-            to={`/enseignant/qcm/banque?cours=${course.id}`}
-            className="inline-flex items-center gap-2 rounded-full bg-cream/10 px-5 py-2.5 text-sm font-bold text-cream ring-2 ring-cream/25 hover:bg-cream/15"
-          >
-            <Library className="size-4" /> Banque de questions
-          </Link>
       </header>
 
       <FormAlert>{error}</FormAlert>
