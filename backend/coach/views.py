@@ -61,25 +61,81 @@ def messages_today(student):
     return Message.objects.filter(conversation__student=student, role=Message.Role.USER, created_at__gte=since).count()
 
 
+# class ConversationListView(StudentView):
+#     def get(self, request):
+#         from quizzes.generator import is_configured
+
+#         courses = (visible_courses(self.student).order_by('subject__name', 'title'))
+#         conversations = Conversation.objects.filter(student=self.student).select_related('course__subject')[:50]
+#         return Response({
+#             'available': is_configured(),
+#             'remaining_today': max(DAILY_MESSAGES - messages_today(self.student), 0),
+#             'courses': [{'id': c.id, 'title': c.title, 'subject': c.subject.name, 'documents': c.documents_count}
+#                         for c in courses],
+#             'conversations': [conversation_row(c) for c in conversations],
+#         })
+
+#     def post(self, request):
+#         course_id = request.data.get('course')
+#         course = get_object_or_404(visible_courses(self.student), pk=course_id)
+#         conversation = Conversation.objects.create(student=self.student, course=course, title=course.title)
+#         return Response({**conversation_row(conversation), 'messages': []}, status=status.HTTP_201_CREATED)
+
+
+
 class ConversationListView(StudentView):
     def get(self, request):
-        from quizzes.generator import is_configured
+        from quizzes.ai import provider_status
 
-        courses = (visible_courses(self.student).order_by('subject__name', 'title'))
-        conversations = Conversation.objects.filter(student=self.student).select_related('course__subject')[:50]
+        courses = visible_courses(self.student).order_by(
+            'subject__name', 'title'
+        )
+        conversations = (
+            Conversation.objects.filter(student=self.student)
+            .select_related('course__subject')[:50]
+        )
+
         return Response({
-            'available': is_configured(),
-            'remaining_today': max(DAILY_MESSAGES - messages_today(self.student), 0),
-            'courses': [{'id': c.id, 'title': c.title, 'subject': c.subject.name, 'documents': c.documents_count}
-                        for c in courses],
-            'conversations': [conversation_row(c) for c in conversations],
+            'available': provider_status(refresh=True)['available'],
+            'remaining_today': max(
+                DAILY_MESSAGES - messages_today(self.student), 0
+            ),
+            'courses': [
+                {
+                    'id': c.id,
+                    'title': c.title,
+                    'subject': c.subject.name,
+                    'documents': c.documents_count
+                }
+                for c in courses
+            ],
+            'conversations': [
+                conversation_row(c) for c in conversations
+            ],
         })
 
     def post(self, request):
         course_id = request.data.get('course')
-        course = get_object_or_404(visible_courses(self.student), pk=course_id)
-        conversation = Conversation.objects.create(student=self.student, course=course, title=course.title)
-        return Response({**conversation_row(conversation), 'messages': []}, status=status.HTTP_201_CREATED)
+
+        course = get_object_or_404(
+            visible_courses(self.student),
+            pk=course_id
+        )
+
+        conversation = Conversation.objects.create(
+            student=self.student,
+            course=course,
+            title=course.title
+        )
+
+        return Response(
+            {
+                **conversation_row(conversation),
+                'messages': []
+            },
+            status=status.HTTP_201_CREATED
+        )
+
 
 
 class ConversationDetailView(StudentView):
